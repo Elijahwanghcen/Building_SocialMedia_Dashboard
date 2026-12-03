@@ -51,7 +51,8 @@ Type secrets into `.env` yourself. The app never prints them (only the last 3 ch
 ### The comp list: `config/properties.yaml`
 
 One entry per property: `handle` (Instagram username, or `null` if unknown), `name`, and
-optional `website`, `group`, `submarket`, `notes`. Put your own building(s) in with
+optional `website`, `group`, `submarket`, `notes`, and `paused: true` to keep an account
+in the list without polling it. Put your own building(s) in with
 `group: Ours` to see them highlighted and benchmarked against the comps. The same file holds
 the reel `categories` used by the classifier and the `polling` settings. (The file is
 git-ignored because it's your private comp set.)
@@ -263,6 +264,14 @@ Choices made during the build, recorded so you can revisit them.
   the `backfill_state` table (phase recent → history → done, cursor, oldest post reached).
   "Newest handles first" is read as: handles whose latest post is most recent go first. History
   stops at about 90 days or when an account runs out of posts.
+- **Paused accounts.** Seven handles post no reels at all (their latest 25 posts, or every post
+  they have, contain none): skyloftatx (back to 2021), villasonnueces, avanaaustin, north40apts,
+  duvalvilla, promontorypoint and villasatsangabriel. They are kept in the YAML with
+  `paused: true` and the reason in `notes`, so they cost no hourly API calls. Remove `paused` to
+  track one again. Skyloft's website also links `skylofttexas`, which may be its active account.
+- **Renamed accounts.** `rioweststudentliving` (Sparq on Rio) and `thesonderyapthomes` (The
+  Sondery) now return "cannot be found", so they show as `not_found` with Meta's message until
+  the YAML gets their new handles.
 - **Media.** Frames are taken only for reels posted in the last 30 days (older reels found on an
   account's first poll get the thumbnail only), to avoid downloading hundreds of old videos.
   Videos are deleted right after the 4 frames are extracted.

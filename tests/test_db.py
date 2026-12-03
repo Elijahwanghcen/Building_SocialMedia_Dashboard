@@ -19,3 +19,8 @@ def test_sync_skips_null_handles_and_deactivates_removed(conn):
 
 def test_parse_meta_timestamp():
     assert parse_ts("2026-11-30T15:04:05+0000").isoformat() == "2026-11-30T15:04:05+00:00"
+
+
+def test_paused_properties_are_not_tracked(conn):
+    sync_properties(conn, [{"handle": "alphaapts", "name": "Alpha"}, {"handle": "betaliving", "name": "B", "paused": True}])
+    assert [r[0] for r in conn.execute("SELECT handle FROM properties WHERE active=1")] == ["alphaapts"]

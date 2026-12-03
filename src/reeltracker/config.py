@@ -130,6 +130,7 @@ def load_comp_config(path: Path) -> dict:
             "submarket": p.get("submarket"),
             "notes": p.get("notes"),
             "handle_source": p.get("handle_source"),
+            "paused": bool(p.get("paused")),
         })
     polling = {**DEFAULT_POLLING, **(raw.get("polling") or {})}
     return {"properties": props, "categories": raw.get("categories") or list(DEFAULT_CATEGORIES), "polling": polling}

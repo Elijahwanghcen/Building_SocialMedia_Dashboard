@@ -71,7 +71,7 @@ def sync_properties(conn: sqlite3.Connection, props: list[dict]) -> dict:
     added = 0
     for p in props:
         h = p.get("handle")
-        if not h:
+        if not h or p.get("paused"):
             continue
         seen.add(h)
         row = conn.execute("SELECT id FROM properties WHERE handle=?", (h,)).fetchone()

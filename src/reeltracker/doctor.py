@@ -99,9 +99,11 @@ def run_doctor(settings, write_ig_id: bool = False, skip_live: bool = False) -> 
         rep.line("FAIL", "database", str(e))
 
     comp = load_comp_config(settings.properties_path)
-    with_handle = [p for p in comp["properties"] if p["handle"]]
+    paused = [p for p in comp["properties"] if p["handle"] and p.get("paused")]
+    with_handle = [p for p in comp["properties"] if p["handle"] and not p.get("paused")]
     rep.line("PASS" if with_handle else "FAIL", "properties.yaml",
-             f"{len(with_handle)} with a handle, {len(comp['properties']) - len(with_handle)} without")
+             f"{len(with_handle)} tracked, {len(paused)} paused (no reels), "
+             f"{len(comp['properties']) - len(with_handle) - len(paused)} without a handle")
 
     for key, val in [("META_APP_ID", settings.app_id), ("META_APP_SECRET", settings.app_secret),
                      ("META_ACCESS_TOKEN", settings.access_token), ("IG_USER_ID", settings.ig_user_id)]:
