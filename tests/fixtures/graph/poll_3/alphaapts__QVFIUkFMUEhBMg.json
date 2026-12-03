@@ -1,0 +1,40 @@
+{
+ "id": "17840000000000000",
+ "business_discovery": {
+  "id": "17841400000000001",
+  "username": "alphaapts",
+  "name": "Alpha Apartments",
+  "followers_count": 5200,
+  "media_count": 120,
+  "media": {
+   "data": [
+    {
+     "id": "900000000000000004",
+     "caption": "Study rooms open 24/7",
+     "comments_count": 4,
+     "like_count": 70,
+     "media_product_type": "REELS",
+     "media_type": "VIDEO",
+     "permalink": "https://www.instagram.com/reel/C000004/",
+     "timestamp": "2026-11-24T20:00:00+0000",
+     "thumbnail_url": "https://scontent.example.cdninstagram.com/v/900000000000000004_thumb.jpg",
+     "view_count": 4300,
+     "media_url": "https://scontent.example.cdninstagram.com/o1/v/900000000000000004.mp4"
+    },
+    {
+     "id": "900000000000000005",
+     "caption": "Old reel",
+     "comments_count": 20,
+     "like_count": 300,
+     "media_product_type": "REELS",
+     "media_type": "VIDEO",
+     "permalink": "https://www.instagram.com/reel/C000005/",
+     "timestamp": "2026-11-10T16:00:00+0000",
+     "thumbnail_url": "https://scontent.example.cdninstagram.com/v/900000000000000005_thumb.jpg",
+     "view_count": 12000,
+     "media_url": "https://scontent.example.cdninstagram.com/o1/v/900000000000000005.mp4"
+    }
+   ]
+  }
+ }
+}
