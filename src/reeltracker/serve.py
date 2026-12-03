@@ -167,7 +167,7 @@ class Server:
             env = dict(os.environ, REELTRACKER_HOME=str(self.s.root), PYTHONUNBUFFERED="1")
             cmd = [sys.executable, "-m", "streamlit", "run", str(DASHBOARD), "--server.port", str(self.port),
                    "--server.headless", "true", "--browser.gatherUsageStats", "false",
-                   "--server.fileWatcherType", "none"]
+                   "--server.fileWatcherType", "none", "--client.toolbarMode", "minimal"]
             kwargs = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
             self.dashboard = subprocess.Popen(cmd, env=env, cwd=str(self.s.root), stdout=subprocess.DEVNULL,
                                               stderr=subprocess.STDOUT, **kwargs)

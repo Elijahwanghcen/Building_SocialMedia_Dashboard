@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
-from common import ago, conn, local_label, page_header, settings, setup_page, status_bar  # noqa: E402
+from common import ago, conn, dash, local_label, page_header, settings, setup_page, status_bar  # noqa: E402
 
 from reeltracker.metrics import leaderboard  # noqa: E402
 from reeltracker.report import reels_frame  # noqa: E402
@@ -57,7 +57,7 @@ else:
         "Mode": runs["mode"], "API calls": runs["api_calls"], "New posts": runs["new_posts"],
         "Snapshots": runs["snapshots"], "Errors": runs["errors_json"].map(lambda j: len(json.loads(j or "[]"))),
         "Usage %": runs["max_usage_pct"].round(0), "Next poll in (min)": runs["next_interval_minutes"]})
-    st.dataframe(view, hide_index=True, use_container_width=True)
+    st.dataframe(dash(view), hide_index=True, use_container_width=True)
 
 st.subheader("Accounts we can't see")
 bad = pd.read_sql_query("SELECT name AS Property, handle AS Handle, status AS Status, status_detail AS Reason "
@@ -68,7 +68,7 @@ if bad.empty:
 else:
     bad["Status"] = bad["Status"].map({"not_business": "Not a business account", "not_found": "Not found",
                                        "error": "Error"})
-    st.dataframe(bad, hide_index=True, use_container_width=True)
+    st.dataframe(dash(bad), hide_index=True, use_container_width=True)
 
 ai = pd.read_sql_query("SELECT purpose, COUNT(*) AS calls, SUM(ok) AS ok, ROUND(AVG(duration_ms)/1000.0,1) AS avg_s "
                        "FROM ai_calls GROUP BY purpose", c)

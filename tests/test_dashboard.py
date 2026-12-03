@@ -30,7 +30,7 @@ def _fill(conn, settings):
 
 
 def _run(page: str) -> AppTest:
-    at = AppTest.from_file(str(DASH / "pages" / f"{page}.py"), default_timeout=60)
+    at = AppTest.from_file(str(DASH / "views" / f"{page}.py"), default_timeout=60)
     at.run()
     return at
 
@@ -49,13 +49,13 @@ def test_page_renders_with_fixture_data(page, conn, settings, monkeypatch):
 def test_gallery_detail_panel_and_this_week_tiles(conn, settings, monkeypatch):
     monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
     _fill(conn, settings)
-    at = AppTest.from_file(str(DASH / "pages" / "this_week.py"), default_timeout=60)
+    at = AppTest.from_file(str(DASH / "views" / "this_week.py"), default_timeout=60)
     at.session_state["f_dates"] = (datetime(2026, 11, 1).date(), datetime(2026, 12, 31).date())
     at.run()
     assert not at.exception
     assert [m.label for m in at.metric][:4] == ["Reels posted by comps (7 days)", "Median 24h views (7 days)",
                                                  "Top reel (7 days, views so far)", "Most active property (7 days)"]
-    g = AppTest.from_file(str(DASH / "pages" / "reel_gallery.py"), default_timeout=60)
+    g = AppTest.from_file(str(DASH / "views" / "reel_gallery.py"), default_timeout=60)
     g.session_state["f_dates"] = (datetime(2026, 11, 1).date(), datetime(2026, 12, 31).date())
     g.run()
     first = g.selectbox(key="gallery_pick").options[1]
@@ -81,3 +81,13 @@ def test_app_entrypoint_navigation(settings, monkeypatch):
     at = AppTest.from_file(str(DASH / "app.py"), default_timeout=60)
     at.run()
     assert not at.exception
+
+
+def test_labels_handle_missing_values():
+    import sys
+
+    sys.path.insert(0, str(DASH))
+    from common import nice_cat, nice_hook
+
+    assert nice_cat(float("nan")) == "Not classified yet" and nice_cat(None) == "Not classified yet"
+    assert nice_cat("unit_tour") == "Unit tour" and nice_hook(float("nan")) == "Unknown"

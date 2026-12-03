@@ -10,6 +10,7 @@ import plotly.express as px  # noqa: E402
 import streamlit as st  # noqa: E402
 from common import (  # noqa: E402
     PALETTE,
+    card_image,
     conn,
     empty_notice,
     local_label,
@@ -100,9 +101,9 @@ if not empty_notice(c):
     cols = st.columns(4)
     for i, (_, r) in enumerate(chunk.iterrows()):
         with cols[i % 4], st.container(border=True):
-            tp = thumb_path(r["ig_media_id"])
-            if tp:
-                st.image(str(tp), use_container_width=True)
+            img = card_image(r["ig_media_id"])
+            if img is not None:
+                st.image(img, use_container_width=True)
             else:
                 st.markdown("<div style='height:120px;background:#eee;border-radius:6px;display:flex;"
                             "align-items:center;justify-content:center;color:#777'>no thumbnail</div>",

@@ -31,12 +31,16 @@ HOOK_LABELS = {"question": "Question", "reveal": "Reveal", "trend_audio": "Trend
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
+def _missing(v) -> bool:
+    return v is None or (isinstance(v, float) and v != v) or v == ""
+
+
 def nice_cat(c) -> str:
-    return CATEGORY_LABELS.get(c, str(c).replace("_", " ").capitalize()) if c else "Not classified yet"
+    return "Not classified yet" if _missing(c) else CATEGORY_LABELS.get(c, str(c).replace("_", " ").capitalize())
 
 
 def nice_hook(h) -> str:
-    return HOOK_LABELS.get(h, str(h).replace("_", " ").capitalize()) if h else "Unknown"
+    return "Unknown" if _missing(h) else HOOK_LABELS.get(h, str(h).replace("_", " ").capitalize())
 
 
 def local_label(ts, tz) -> str:
@@ -208,6 +212,35 @@ def thumb_path(ig_media_id: str) -> Path | None:
     return None
 
 
+def dash(df):
+    """Show missing values as an en dash in tables instead of 'None'."""
+    return df.astype(object).where(df.notna(), "–")
+
+
+@st.cache_data(show_spinner=False, max_entries=2000)
+def _cropped(path: str, mtime: float, ratio: float):  # noqa: ARG001 - cache key
+    from PIL import Image
+
+    img = Image.open(path).convert("RGB")
+    w, h = img.size
+    target_h = int(w / ratio)
+    if h > target_h:  # portrait reel covers: keep the top part, where hooks and text usually are
+        img = img.crop((0, 0, w, target_h))
+    img.thumbnail((480, 480))
+    return img
+
+
+def card_image(ig_media_id: str, ratio: float = 0.8):
+    """Thumbnail cropped to 4:5 for compact cards (None when we have no image)."""
+    p = thumb_path(ig_media_id)
+    if not p:
+        return None
+    try:
+        return _cropped(str(p), p.stat().st_mtime, ratio)
+    except Exception:  # noqa: BLE001 - a broken image just shows no thumbnail
+        return None
+
+
 def page_header(title: str, subtitle: str) -> None:
     st.title(title)
     st.markdown(f"<span style='color:#555;font-size:1.05rem'>{subtitle}</span>", unsafe_allow_html=True)
@@ -221,6 +254,9 @@ div.block-container {padding-top: 2.2rem; max-width: 1400px;}
 .rt-meta {color:#555;font-size:0.82rem;line-height:1.35;}
 .rt-big {font-size:1.25rem;font-weight:700;}
 [data-testid="stMetricValue"] {font-size: 2.1rem;}
+[data-testid="stImage"] img, [data-testid="stImageContainer"] img
+  {max-height: 240px !important; object-fit: cover; object-position: center top; width: 100%; border-radius: 6px;}
+.rt-kpi-note {color:#555;font-size:0.85rem;margin-top:-0.6rem;}
 </style>
 """
 

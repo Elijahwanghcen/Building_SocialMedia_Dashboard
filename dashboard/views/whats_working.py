@@ -44,8 +44,9 @@ if not empty_notice(c):
                            "favours older reels.")
     col = "metric" if choice == options[0] else "so_far"
     if n24 < MIN_24H:
-        st.caption(f"Only {n24} reels in range have a 24h value so far (needs hourly polling around each reel's "
-                   f"24-hour mark), so charts default to views so far.")
+        have = f"Only {n24} reels in range have" if n24 else "No reels in range have"
+        st.caption(f"{have} a 24h value yet (that needs hourly polling around each reel's 24-hour mark), "
+                   "so the charts default to views so far. Switch above once more 24h values come in.")
     unit = choice.lower()
     classified = df[df["category"].notna() & df[col].notna()]
 

@@ -10,6 +10,7 @@ import plotly.express as px  # noqa: E402
 import streamlit as st  # noqa: E402
 from common import (  # noqa: E402
     PALETTE,
+    card_image,
     conn,
     empty_notice,
     local_label,
@@ -20,7 +21,6 @@ from common import (  # noqa: E402
     setup_page,
     sidebar_filters,
     status_bar,
-    thumb_path,
     value_with_quality,
 )
 
@@ -52,11 +52,15 @@ if not empty_notice(c):
     my_24 = me[me["posted_dt"] >= pd.Timestamp(f.start, tz=s.tz)]["metric"].median()
     comp_24 = in_range[in_range["property"] != prop]["metric"].median()
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Reels per week (4 weeks)", f"{my_rate:.2f}", delta=f"comp median {per_prop_rate.median():.2f}",
-              delta_color="off")
-    m2.metric("Median views so far (date range)", fmt_num(my_med), delta=f"comp median {fmt_num(so_far_med.median())}",
-              delta_color="off")
-    m3.metric(f"Median {metric_name()}", fmt_num(my_24), delta=f"comp median {fmt_num(comp_24)}", delta_color="off")
+    def note(col, text):
+        col.markdown(f"<div class='rt-kpi-note'>{text}</div>", unsafe_allow_html=True)
+
+    m1.metric("Reels per week (4 weeks)", f"{my_rate:.2f}")
+    note(m1, f"comp median {per_prop_rate.median():.2f}")
+    m2.metric("Median views so far (date range)", fmt_num(my_med))
+    note(m2, f"comp median {fmt_num(so_far_med.median())}")
+    m3.metric(f"Median {metric_name()}", fmt_num(my_24))
+    note(m3, f"comp median {fmt_num(comp_24)}" if comp_24 == comp_24 else "comps: not enough 24h data yet")
     fol = pd.read_sql_query("SELECT captured_at, followers_count FROM account_snapshots WHERE property_id=? "
                             "ORDER BY captured_at", c, params=(pid,))
     m4.metric("Followers", fmt_num(fol["followers_count"].iloc[-1]) if len(fol) else "–")
@@ -74,7 +78,8 @@ if not empty_notice(c):
             wk.columns = ["Week of", "Reels"]
             fig = px.bar(wk, x="Week of", y="Reels", color_discrete_sequence=[PALETTE[0]])
             fig.add_hline(y=per_prop_rate.median(), line_dash="dot", line_color=PALETTE[5],
-                          annotation_text="comp median / week")
+                          annotation_text=f"comp median {per_prop_rate.median():.2f}/week",
+                          annotation_position="top left", annotation_bgcolor="rgba(255,255,255,0.85)")
             fig.update_layout(height=320, title="Posting cadence (reels per week, last 12 weeks)",
                               margin=dict(l=10, r=10, t=40, b=10), xaxis_title="Week of", yaxis_title="Reels posted")
             st.plotly_chart(fig, use_container_width=True)
@@ -103,9 +108,9 @@ if not empty_notice(c):
     cols = st.columns(5)
     for i, (_, r) in enumerate(top.iterrows()):
         with cols[i], st.container(border=True):
-            tp = thumb_path(r["ig_media_id"])
-            if tp:
-                st.image(str(tp), use_container_width=True)
+            img = card_image(r["ig_media_id"])
+            if img is not None:
+                st.image(img, use_container_width=True)
             st.markdown(f"<span class='rt-meta'>{local_label(r['posted_dt'], s.tz)}</span>  \n"
                         f"<span class='rt-chip'>{r['category_label']}</span>  \n"
                         f"<span class='rt-big'>{fmt_num(r['so_far'])}</span> <span class='rt-meta'>views so far · "
