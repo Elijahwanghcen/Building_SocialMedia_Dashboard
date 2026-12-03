@@ -1,0 +1,15 @@
+{
+ "status": 400,
+ "body": {
+  "error": {
+   "message": "Invalid user id",
+   "code": 110,
+   "type": "OAuthException",
+   "error_subcode": 2207013,
+   "is_transient": false,
+   "error_user_title": "Not a business account",
+   "error_user_msg": "The Instagram account personalacct is not a business or creator account, so Business Discovery cannot see it.",
+   "fbtrace_id": "AFIXTURE"
+  }
+ }
+}

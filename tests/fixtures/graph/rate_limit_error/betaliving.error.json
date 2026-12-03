@@ -1,0 +1,14 @@
+{
+ "status": 400,
+ "headers": {
+  "X-Business-Use-Case-Usage": "{\"17841400000000002\": [{\"type\": \"instagram\", \"call_count\": 100, \"total_cputime\": 3, \"total_time\": 5, \"estimated_time_to_regain_access\": 12}]}"
+ },
+ "body": {
+  "error": {
+   "message": "(#80002) There have been too many calls to this Instagram account. Wait a bit and try again.",
+   "type": "OAuthException",
+   "code": 80002,
+   "fbtrace_id": "AFIXTURE"
+  }
+ }
+}

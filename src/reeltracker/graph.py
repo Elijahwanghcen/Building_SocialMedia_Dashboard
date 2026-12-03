@@ -24,10 +24,14 @@ def redact(text: str) -> str:
     return _REDACT.sub(r"\1=REDACTED", str(text))
 
 
+RATE_LIMIT_CODES = (4, 17, 32, 613, 80002)
+
+
 class GraphError(Exception):
     def __init__(self, message: str, code: int | None = None, subcode: int | None = None, status: int | None = None,
-                 user_msg: str | None = None):
+                 user_msg: str | None = None, regain_minutes: float | None = None):
         self.code, self.subcode, self.status = code, subcode, status
+        self.regain_minutes = regain_minutes
         self.user_msg = redact(user_msg) if user_msg else None
         super().__init__(redact(message))
 
@@ -35,7 +39,7 @@ class GraphError(Exception):
     def kind(self) -> str:
         """Map an error to a property status: not_found, not_business, rate_limited or error."""
         text = f"{self} {self.user_msg or ''}".lower()
-        if self.code in (4, 17, 32, 613) or "rate limit" in text or "request limit" in text:
+        if self.code in RATE_LIMIT_CODES or "rate limit" in text or "request limit" in text:
             return "rate_limited"
         if "business" in text or "professional" in text or "creator" in text:
             return "not_business"
@@ -72,6 +76,30 @@ def parse_usage(headers) -> float:
                         best = max(best, float(b.get(k) or 0))
                     except (TypeError, ValueError):
                         pass
+    return best
+
+
+def parse_regain_minutes(headers) -> float | None:
+    """Largest `estimated_time_to_regain_access` (minutes) in Meta's usage headers, if any."""
+    best = None
+    for name in ("X-Business-Use-Case-Usage", "X-App-Usage", "X-Ad-Account-Usage"):
+        raw = headers.get(name) if headers else None
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        blocks = [b for v in data.values() if isinstance(v, list) for b in v] if isinstance(data, dict) else []
+        if isinstance(data, dict):
+            blocks.append(data)
+        for b in blocks:
+            if isinstance(b, dict) and b.get("estimated_time_to_regain_access") is not None:
+                try:
+                    v = float(b["estimated_time_to_regain_access"])
+                except (TypeError, ValueError):
+                    continue
+                best = v if best is None else max(best, v)
     return best
 
 
@@ -124,7 +152,7 @@ class GraphClient:
                 err = data.get("error", {}) if isinstance(data, dict) else {}
                 raise GraphError(err.get("message") or f"HTTP {r.status_code}", code=err.get("code"),
                                  subcode=err.get("error_subcode"), status=r.status_code,
-                                 user_msg=err.get("error_user_msg"))
+                                 user_msg=err.get("error_user_msg"), regain_minutes=parse_regain_minutes(r.headers))
             return data, dict(r.headers)
         raise last or GraphError("request failed")
 
@@ -205,9 +233,11 @@ class FixtureSource:
         self.max_usage_pct = max(self.max_usage_pct, usage)
         err = self.folder / f"{handle}.error.json"
         if err.exists():
-            e = json.loads(err.read_text())["body"]["error"]
+            body = json.loads(err.read_text())
+            e = body["body"]["error"]
             raise GraphError(e.get("message", ""), code=e.get("code"), subcode=e.get("error_subcode"),
-                             status=400, user_msg=e.get("error_user_msg"))
+                             status=400, user_msg=e.get("error_user_msg"),
+                             regain_minutes=parse_regain_minutes(body.get("headers") or {}))
         f = self.folder / (f"{handle}__{after}.json" if after else f"{handle}.json")
         if not f.exists():
             raise GraphError(f"Invalid user id ({handle})", code=110, subcode=2207013,

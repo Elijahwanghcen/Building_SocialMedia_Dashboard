@@ -42,6 +42,9 @@ class PollResult:
     paused: bool
     next_interval_minutes: int
     new_reel_ids: list[int] = field(default_factory=list)
+    rate_limited: bool = False
+    regain_minutes: float | None = None
+    remaining: list[str] = field(default_factory=list)
 
 
 def is_reel(item: dict) -> bool:
@@ -97,8 +100,13 @@ def _next_interval(conn, base: int, usage: float) -> int:
 
 def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | None = None, mode: str = "live",
               media_fn: Callable | None = None, notify_fn: Callable | None = None,
-              metrics_settings=None) -> PollResult:
-    """One pass over every tracked property. One bad handle never stops the poll."""
+              metrics_settings=None, pause_pct: float = PAUSE_PCT, max_pages: int | None = None,
+              only_handles: list[str] | None = None) -> PollResult:
+    """One pass over every tracked property. One bad handle never stops the poll.
+
+    Overrides (used for a careful first poll): `pause_pct` (default 80), `max_pages` (None = normal
+    pagination rules), `only_handles` (poll just these). A Meta rate-limit error always stops the run.
+    """
     now = now or utcnow()
     polling = comp["polling"]
     max_age_h = float(polling["snapshot_max_age_hours"])
@@ -108,6 +116,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
     conn.commit()
 
     props = conn.execute("SELECT * FROM properties WHERE active=1 AND handle IS NOT NULL ORDER BY name").fetchall()
+    if only_handles is not None:
+        props = [p for p in props if p["handle"] in set(only_handles)]
+    rate_limited, regain = False, None
     rows: list[HandleRow] = []
     errors: list[dict] = []
     new_reels: list[tuple[int, dict]] = []
@@ -121,8 +132,11 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
         if p["status"] == "not_found":
             row.detail = f"skipped (not found earlier): {p['status_detail'] or ''}".strip()
             continue
+        if rate_limited:
+            row.status, row.detail = "skipped", "stopped: Meta rate-limit error earlier in this run"
+            continue
         if paused:
-            row.status, row.detail = "skipped", "rate-limit pause (usage above 80%)"
+            row.status, row.detail = "skipped", f"rate-limit pause (usage above {pause_pct:.0f}%)"
             continue
         if source.calls >= budget:
             row.status, row.detail = "skipped", f"call budget of {budget} reached"
@@ -161,10 +175,10 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                                       item.get("comments_count")))
                         row.snapshots += 1
                 conn.commit()
-                if res.usage_pct > PAUSE_PCT or source.max_usage_pct > PAUSE_PCT:
+                if res.usage_pct > pause_pct or source.max_usage_pct > pause_pct:
                     paused = True
                     break
-                if not res.next_cursor or source.calls >= budget:
+                if not res.next_cursor or source.calls >= budget or (max_pages and pages >= max_pages):
                     break
                 recent = oldest is not None and (now - oldest).total_seconds() / 3600 < max_age_h
                 backfill = known_reels == 0 and row.reels_seen == 0 and pages <= BACKFILL_PAGES
@@ -174,8 +188,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
         except GraphError as e:
             kind = e.kind
             if kind == "rate_limited":
-                paused = True
-                row.status, row.detail = "skipped", f"rate limited: {e.reason}"
+                paused = rate_limited = True
+                regain = e.regain_minutes
+                row.status, row.detail = "skipped", f"rate limited (code {e.code}): {e.reason}"
             else:
                 status = kind if kind in ("not_found", "not_business") else "error"
                 conn.execute("UPDATE properties SET status=?, status_detail=? WHERE id=?", (status, e.reason, p["id"]))
@@ -199,8 +214,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                  (iso(utcnow() if mode == "live" else now), source.calls, new_total, total_snaps,
                   json.dumps(errors), usage, nxt, run_id))
     conn.commit()
+    remaining = [r.handle for r in rows if r.status == "skipped"]
     return PollResult(run_id, rows, source.calls, new_total, total_snaps, errors, usage, paused, nxt,
-                      [pid for pid, _ in new_reels])
+                      [pid for pid, _ in new_reels], rate_limited, regain, remaining)
 
 
 def format_table(result: PollResult) -> str:
@@ -211,7 +227,9 @@ def format_table(result: PollResult) -> str:
     lines.append("")
     lines.append(f"api_calls={result.api_calls} new_posts={result.new_posts} snapshots={result.snapshots} "
                  f"errors={len(result.errors)} max_usage={result.max_usage_pct:.0f}% "
-                 f"next_poll_in={result.next_interval_minutes}min{' (PAUSED: usage above 80%)' if result.paused else ''}")
+                 f"next_poll_in={result.next_interval_minutes}min"
+                 + (" (STOPPED: Meta rate-limit error)" if result.rate_limited else " (PAUSED: usage threshold)"
+                    if result.paused else ""))
     return "\n".join(lines)
 
 
@@ -230,7 +248,7 @@ def slack_notifier(settings) -> Callable | None:
     return notify
 
 
-def run_poll(settings, fixtures: str | None = None, now: datetime | None = None) -> PollResult:
+def run_poll(settings, fixtures: str | None = None, now: datetime | None = None, **overrides) -> PollResult:
     comp = load_comp_config(settings.properties_path)
     conn = open_db(settings)
     try:
@@ -239,12 +257,12 @@ def run_poll(settings, fixtures: str | None = None, now: datetime | None = None)
 
             source = FixtureSource(fixtures)
             return poll_once(conn, source, comp, now=now, mode="fixtures", media_fn=mark_no_media,
-                             metrics_settings=settings)
+                             metrics_settings=settings, **overrides)
         from reeltracker.media import media_processor
 
         source = GraphClient(settings, page_size=int(comp["polling"]["page_size"]))
         return poll_once(conn, source, comp, now=now, mode="live", media_fn=media_processor(settings),
-                         notify_fn=slack_notifier(settings), metrics_settings=settings)
+                         notify_fn=slack_notifier(settings), metrics_settings=settings, **overrides)
     finally:
         conn.close()
 

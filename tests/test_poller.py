@@ -71,3 +71,28 @@ def test_new_reel_triggers_media_and_notify(conn, settings):
     poll_once(conn, FixtureSource(G / "poll_1"), comp(settings), now=T1, mode="fixtures",
               media_fn=lambda c, items: seen.extend(items), notify_fn=lambda p, i: notes.append(i["id"]))
     assert len(seen) == 5 and len(notes) == 5
+
+
+def test_rate_limit_error_stops_run_and_reports_regain_time(conn, settings):
+    src = FixtureSource(G / "rate_limit_error")
+    res = poll_once(conn, src, comp(settings), now=T1, mode="fixtures")
+    by = {r.handle: r for r in res.rows}
+    assert res.rate_limited and res.regain_minutes == 12
+    assert by["alphaapts"].status == "ok"
+    assert by["betaliving"].status == "skipped" and "80002" in by["betaliving"].detail
+    assert by["personalacct"].status == "skipped" and "rate-limit error" in by["personalacct"].detail
+    assert res.remaining == ["betaliving", "personalacct"]
+    assert src.calls == 3  # alpha p1 + p2, beta (error); personal never called
+    # finishing only the remaining handles later
+    res2 = poll_once(conn, FixtureSource(G / "poll_1"), comp(settings), now=T1, mode="fixtures",
+                     only_handles=res.remaining)
+    assert [r.handle for r in res2.rows] == ["betaliving", "personalacct"]
+    assert {r.status for r in res2.rows} == {"ok", "not_business"}
+
+
+def test_first_poll_overrides_page_limit_and_threshold(conn, settings):
+    src = FixtureSource(G / "rate_limited")  # alphaapts reports 85% usage
+    res = poll_once(conn, src, comp(settings), now=T1, mode="fixtures", pause_pct=95, max_pages=1)
+    assert not res.paused and src.calls == 3  # no page 2, and 85% < 95% so nothing paused
+    assert {r.handle: r for r in res.rows}["alphaapts"].reels_seen == 2
+    assert poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T2, mode="fixtures").paused
