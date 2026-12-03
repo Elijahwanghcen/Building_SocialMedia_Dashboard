@@ -1,0 +1,265 @@
+"""Polling: fetch each tracked account's recent media, record new reels and view snapshots."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from reeltracker.config import load_comp_config
+from reeltracker.db import iso, open_db, parse_ts, utcnow
+from reeltracker.graph import FixtureSource, GraphClient, GraphError
+
+PAUSE_PCT = 80.0
+SLOW_PCT = 50.0
+NORMAL_PCT = 25.0
+MAX_INTERVAL = 240
+BACKFILL_PAGES = 3  # extra pages on an account's first poll when page 1 holds no reels
+
+
+@dataclass
+class HandleRow:
+    handle: str
+    name: str
+    status: str
+    reels_seen: int = 0
+    new: int = 0
+    snapshots: int = 0
+    detail: str = ""
+
+
+@dataclass
+class PollResult:
+    run_id: int
+    rows: list[HandleRow]
+    api_calls: int
+    new_posts: int
+    snapshots: int
+    errors: list[dict]
+    max_usage_pct: float
+    paused: bool
+    next_interval_minutes: int
+    new_reel_ids: list[int] = field(default_factory=list)
+
+
+def is_reel(item: dict) -> bool:
+    if item.get("media_product_type"):
+        return item["media_product_type"] == "REELS"
+    return item.get("media_type") == "VIDEO" and "/reel/" in (item.get("permalink") or "")
+
+
+def shortcode(permalink: str | None) -> str | None:
+    if not permalink:
+        return None
+    parts = [p for p in permalink.rstrip("/").split("/") if p]
+    return parts[-1] if parts else None
+
+
+def _upsert_post(conn: sqlite3.Connection, prop_id: int, item: dict, now: datetime) -> tuple[int, bool]:
+    row = conn.execute("SELECT id FROM posts WHERE ig_media_id=?", (item["id"],)).fetchone()
+    reel = 1 if is_reel(item) else 0
+    if row:
+        conn.execute("UPDATE posts SET caption=?, thumbnail_url=COALESCE(?, thumbnail_url), last_seen_at=?, "
+                     "permalink=COALESCE(?, permalink) WHERE id=?",
+                     (item.get("caption"), item.get("thumbnail_url"), iso(now), item.get("permalink"), row["id"]))
+        return row["id"], False
+    cur = conn.execute(
+        "INSERT INTO posts(ig_media_id, property_id, shortcode, permalink, media_type, media_product_type, is_reel, "
+        "caption, posted_at, first_seen_at, thumbnail_url, media_url_available, media_status, last_seen_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (item["id"], prop_id, shortcode(item.get("permalink")), item.get("permalink"), item.get("media_type"),
+         item.get("media_product_type"), reel, item.get("caption"), iso(parse_ts(item["timestamp"])), iso(now),
+         item.get("thumbnail_url"), 1 if item.get("media_url") else 0, "pending" if reel else None, iso(now)))
+    return cur.lastrowid, True
+
+
+def _account_snapshot(conn, prop_id: int, account: dict, now: datetime) -> None:
+    last = conn.execute("SELECT captured_at FROM account_snapshots WHERE property_id=? ORDER BY captured_at DESC LIMIT 1",
+                        (prop_id,)).fetchone()
+    if last and now - parse_ts(last["captured_at"]) < timedelta(hours=24):
+        return
+    conn.execute("INSERT INTO account_snapshots(property_id, captured_at, followers_count, media_count) VALUES (?,?,?,?)",
+                 (prop_id, iso(now), account.get("followers_count"), account.get("media_count")))
+
+
+def _next_interval(conn, base: int, usage: float) -> int:
+    prev = conn.execute("SELECT next_interval_minutes FROM poll_runs WHERE next_interval_minutes IS NOT NULL "
+                        "ORDER BY id DESC LIMIT 1 OFFSET 1").fetchone()
+    current = prev[0] if prev and prev[0] else base
+    if usage > SLOW_PCT:
+        return min(max(current, base) * 2, MAX_INTERVAL)
+    if usage < NORMAL_PCT:
+        return base
+    return max(current, base)
+
+
+def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | None = None, mode: str = "live",
+              media_fn: Callable | None = None, notify_fn: Callable | None = None,
+              metrics_settings=None) -> PollResult:
+    """One pass over every tracked property. One bad handle never stops the poll."""
+    now = now or utcnow()
+    polling = comp["polling"]
+    max_age_h = float(polling["snapshot_max_age_hours"])
+    budget = int(polling["max_calls_per_run"])
+    base_interval = int(polling["interval_minutes"])
+    run_id = conn.execute("INSERT INTO poll_runs(started_at, mode) VALUES (?, ?)", (iso(now), mode)).lastrowid
+    conn.commit()
+
+    props = conn.execute("SELECT * FROM properties WHERE active=1 AND handle IS NOT NULL ORDER BY name").fetchall()
+    rows: list[HandleRow] = []
+    errors: list[dict] = []
+    new_reels: list[tuple[int, dict]] = []
+    touched: set[int] = set()
+    total_snaps = 0
+    paused = False
+
+    for p in props:
+        row = HandleRow(p["handle"], p["name"], p["status"] or "pending")
+        rows.append(row)
+        if p["status"] == "not_found":
+            row.detail = f"skipped (not found earlier): {p['status_detail'] or ''}".strip()
+            continue
+        if paused:
+            row.status, row.detail = "skipped", "rate-limit pause (usage above 80%)"
+            continue
+        if source.calls >= budget:
+            row.status, row.detail = "skipped", f"call budget of {budget} reached"
+            continue
+        known_reels = conn.execute("SELECT COUNT(*) FROM posts WHERE property_id=? AND is_reel=1", (p["id"],)).fetchone()[0]
+        after = None
+        pages = 0
+        try:
+            while True:
+                res = source.business_discovery(p["handle"], after=after)
+                pages += 1
+                if pages == 1:
+                    conn.execute("UPDATE properties SET status='ok', status_detail=NULL, ig_id=? WHERE id=?",
+                                 (res.account.get("id"), p["id"]))
+                    row.status = "ok"
+                    _account_snapshot(conn, p["id"], res.account, now)
+                oldest = None
+                for item in res.media:
+                    post_id, new = _upsert_post(conn, p["id"], item, now)
+                    posted = parse_ts(item["timestamp"])
+                    oldest = posted if oldest is None or posted < oldest else oldest
+                    if not is_reel(item):
+                        continue
+                    row.reels_seen += 1
+                    touched.add(post_id)
+                    if new:
+                        row.new += 1
+                        new_reels.append((post_id, item))
+                        if notify_fn:
+                            notify_fn(p, item)
+                    age_h = (now - posted).total_seconds() / 3600
+                    if 0 <= age_h < max_age_h:
+                        conn.execute("INSERT INTO snapshots(post_id, captured_at, age_hours, view_count, like_count, "
+                                     "comments_count) VALUES (?,?,?,?,?,?)",
+                                     (post_id, iso(now), round(age_h, 3), item.get("view_count"), item.get("like_count"),
+                                      item.get("comments_count")))
+                        row.snapshots += 1
+                conn.commit()
+                if res.usage_pct > PAUSE_PCT or source.max_usage_pct > PAUSE_PCT:
+                    paused = True
+                    break
+                if not res.next_cursor or source.calls >= budget:
+                    break
+                recent = oldest is not None and (now - oldest).total_seconds() / 3600 < max_age_h
+                backfill = known_reels == 0 and row.reels_seen == 0 and pages <= BACKFILL_PAGES
+                if not (recent or backfill):
+                    break
+                after = res.next_cursor
+        except GraphError as e:
+            kind = e.kind
+            if kind == "rate_limited":
+                paused = True
+                row.status, row.detail = "skipped", f"rate limited: {e.reason}"
+            else:
+                status = kind if kind in ("not_found", "not_business") else "error"
+                conn.execute("UPDATE properties SET status=?, status_detail=? WHERE id=?", (status, e.reason, p["id"]))
+                row.status, row.detail = status, e.reason
+            errors.append({"handle": p["handle"], "status": row.status, "reason": e.reason})
+            conn.commit()
+        total_snaps += row.snapshots
+
+    if media_fn and new_reels:
+        media_fn(conn, new_reels)
+    if touched:
+        from reeltracker.metrics import recompute
+
+        recompute(conn, post_ids=sorted(touched), settings=metrics_settings, now=now)
+
+    usage = source.max_usage_pct
+    nxt = _next_interval(conn, base_interval, usage)
+    new_total = sum(r.new for r in rows)
+    conn.execute("UPDATE poll_runs SET finished_at=?, api_calls=?, new_posts=?, snapshots=?, errors_json=?, "
+                 "max_usage_pct=?, next_interval_minutes=? WHERE id=?",
+                 (iso(utcnow() if mode == "live" else now), source.calls, new_total, total_snaps,
+                  json.dumps(errors), usage, nxt, run_id))
+    conn.commit()
+    return PollResult(run_id, rows, source.calls, new_total, total_snaps, errors, usage, paused, nxt,
+                      [pid for pid, _ in new_reels])
+
+
+def format_table(result: PollResult) -> str:
+    head = f"{'handle':<26}{'status':<14}{'reels_seen':>11}{'new':>6}{'snapshots':>11}  detail"
+    lines = [head, "-" * len(head)]
+    for r in result.rows:
+        lines.append(f"{r.handle:<26}{r.status:<14}{r.reels_seen:>11}{r.new:>6}{r.snapshots:>11}  {r.detail[:110]}")
+    lines.append("")
+    lines.append(f"api_calls={result.api_calls} new_posts={result.new_posts} snapshots={result.snapshots} "
+                 f"errors={len(result.errors)} max_usage={result.max_usage_pct:.0f}% "
+                 f"next_poll_in={result.next_interval_minutes}min{' (PAUSED: usage above 80%)' if result.paused else ''}")
+    return "\n".join(lines)
+
+
+def slack_notifier(settings) -> Callable | None:
+    if not settings.slack_webhook_url:
+        return None
+    import requests
+
+    def notify(prop, item):
+        try:
+            requests.post(settings.slack_webhook_url, timeout=10,
+                          json={"text": f"New reel from {prop['name']} (@{prop['handle']}): {item.get('permalink')}"})
+        except requests.RequestException:
+            pass
+
+    return notify
+
+
+def run_poll(settings, fixtures: str | None = None, now: datetime | None = None) -> PollResult:
+    comp = load_comp_config(settings.properties_path)
+    conn = open_db(settings)
+    try:
+        if fixtures:
+            source = FixtureSource(fixtures)
+            return poll_once(conn, source, comp, now=now, mode="fixtures", metrics_settings=settings)
+        from reeltracker.media import media_processor
+
+        source = GraphClient(settings, page_size=int(comp["polling"]["page_size"]))
+        return poll_once(conn, source, comp, now=now, mode="live", media_fn=media_processor(settings),
+                         notify_fn=slack_notifier(settings), metrics_settings=settings)
+    finally:
+        conn.close()
+
+
+def run_poll_cli(settings, fixtures: str | None = None) -> int:
+    if not fixtures and not settings.access_token:
+        print("ACTION NEEDED: META_ACCESS_TOKEN is missing from .env")
+        return 1
+    result = run_poll(settings, fixtures=fixtures)
+    print(format_table(result))
+    return 0
+
+
+def poll_loop(settings, interval_minutes: int = 60) -> int:
+    interval = interval_minutes
+    while True:
+        result = run_poll(settings)
+        print(format_table(result), flush=True)
+        interval = max(interval_minutes, result.next_interval_minutes)
+        print(f"sleeping {interval} min (Ctrl+C to stop)", flush=True)
+        time.sleep(interval * 60)
