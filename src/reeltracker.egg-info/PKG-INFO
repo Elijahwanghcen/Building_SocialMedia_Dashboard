@@ -1,0 +1,18 @@
+Metadata-Version: 2.4
+Name: reeltracker
+Version: 0.1.0
+Summary: Track competitor Instagram Reels through the official Graph API, with a local comp-analysis dashboard.
+Requires-Python: >=3.11
+Requires-Dist: requests>=2.31
+Requires-Dist: python-dotenv>=1.0
+Requires-Dist: PyYAML>=6.0
+Requires-Dist: jsonschema>=4.20
+Requires-Dist: streamlit>=1.40
+Requires-Dist: pandas>=2.1
+Requires-Dist: plotly>=5.18
+Requires-Dist: openpyxl>=3.1
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"
+Requires-Dist: responses>=0.25; extra == "dev"
+Requires-Dist: ruff>=0.5; extra == "dev"
+Requires-Dist: playwright>=1.45; extra == "dev"

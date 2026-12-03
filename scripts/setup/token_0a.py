@@ -10,7 +10,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ENV = Path(__file__).resolve().parents[2] / ".env"
@@ -64,7 +64,7 @@ def get(url: str, params: dict) -> dict:
 def ts(v) -> str:
     if not v:
         return "never"
-    return datetime.fromtimestamp(int(v), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return datetime.fromtimestamp(int(v), UTC).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def debug(env: dict, token: str) -> dict:
@@ -98,7 +98,7 @@ def main() -> None:
         )
         sys.exit(2)
     exp = int(d.get("expires_at") or 0)
-    hours_left = (exp - datetime.now(timezone.utc).timestamp()) / 3600 if exp else 1e9
+    hours_left = (exp - datetime.now(UTC).timestamp()) / 3600 if exp else 1e9
     if exp and hours_left < 24 * 7:
         print(f"  short-lived ({hours_left:.1f}h left) → exchanging for long-lived token")
         ver = env.get("GRAPH_API_VERSION") or "v25.0"
