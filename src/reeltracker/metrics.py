@@ -159,7 +159,12 @@ def leaderboard(conn: sqlite3.Connection, settings=None, now: datetime | None = 
 def fmt_num(v) -> str:
     if v is None:
         return "–"
-    v = float(v)
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return "–"
+    if v != v:  # NaN
+        return "–"
     for div, suf in ((1e6, "M"), (1e3, "K")):
         if abs(v) >= div:
             return f"{v / div:.1f}{suf}"
