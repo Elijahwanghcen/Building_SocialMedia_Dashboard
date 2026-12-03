@@ -91,3 +91,23 @@ def test_labels_handle_missing_values():
 
     assert nice_cat(float("nan")) == "Not classified yet" and nice_cat(None) == "Not classified yet"
     assert nice_cat("unit_tour") == "Unit tour" and nice_hook(float("nan")) == "Unknown"
+
+
+def test_leaderboard_week_slider_flips_weeks(conn, settings, monkeypatch):
+    monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
+    _fill(conn, settings)
+    at = AppTest.from_file(str(DASH / "views" / "this_week.py"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    slider = at.select_slider(key="lb_week")
+    weeks = slider.options
+    assert len(weeks) >= 2 and "this week" in weeks[-1]
+    fixture_week = datetime(2026, 11, 30).date()  # Monday of the week holding the fixture reels
+    slider.set_value(fixture_week).run()
+    assert not at.exception
+    lb = at.dataframe[0].value
+    assert {"Reels this week", "Week before", "Change", "Reels / week (4-wk avg)"} <= set(lb.columns)
+    counts = lb.loc[lb["Reels this week"] != "–", "Reels this week"].astype(int)
+    assert counts.sum() > 0
+    at.select_slider(key="lb_week").set_value(datetime(2026, 11, 23).date()).run()
+    assert not at.exception

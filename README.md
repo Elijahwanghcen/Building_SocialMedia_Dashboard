@@ -77,7 +77,7 @@ Options: `--interval 60` (minutes between polls), `--port 8501`, `--no-browser`.
 
 | Page | What it answers |
 |---|---|
-| **This Week** | KPI tiles (comp reels posted, median 24h views, top reel, most active property, each vs last week), the comp leaderboard with your own rows highlighted, and reels that are new since your last visit |
+| **This Week** | KPI tiles (comp reels posted, median 24h views, top reel, most active property, each vs last week), the comp leaderboard with your own rows highlighted (a **Week** slider flips the "Reels this week / Week before / Change / 4-wk avg" columns to any of the last 52 weeks; "–" means that account's history isn't collected back that far yet), and reels that are new since your last visit |
 | **Reel Gallery** | Every reel as a card (thumbnail, property, time, category, AI summary, 24h views, likes/comments), sortable; open one for its view curve and full classification |
 | **What's Working** | Median views by category and by hook style, a best day × hour heatmap, people vs no people, and a **Specials & Offers** table of every promo comps advertised |
 | **Property Profiles** | One property's posting cadence, category mix, followers trend, top 5 reels and how it compares with the comp median |

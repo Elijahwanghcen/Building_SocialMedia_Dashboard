@@ -83,18 +83,48 @@ if not empty_notice(c):
         k4.metric("Most active property (7 days)", "–")
 
     st.subheader("Comp leaderboard")
-    st.caption(f"Reels per week over the last 4 weeks; {metric_name()} medians for reels posted in the selected date "
-               f"range ({f.start:%b %-d} – {f.end:%b %-d}). ≈ marks reels whose 24h value came from a single nearby "
-               "snapshot. Your own properties (group “Ours”) are highlighted.")
+    today = datetime.now(s.tz).date()
+    cur_wk = today - timedelta(days=today.weekday())
+    week_of = (scoped["posted_local"].dt.normalize()
+               - pd.to_timedelta(scoped["posted_local"].dt.day_of_week, unit="D")).dt.date
+    first_wk = max(min(week_of.min(), cur_wk) if len(week_of) else cur_wk, cur_wk - timedelta(weeks=51))
+    weeks = [first_wk + timedelta(weeks=i) for i in range((cur_wk - first_wk).days // 7 + 1)]
+
+    def wk_label(d):
+        yr = f", {d + timedelta(days=6):%Y}" if (d + timedelta(days=6)).year != today.year else ""
+        return f"{d:%b %-d} – {d + timedelta(days=6):%b %-d}{yr}" + (" (this week)" if d == cur_wk else "")
+
+    wk = st.select_slider("Week", options=weeks, value=cur_wk, format_func=wk_label, key="lb_week",
+                          help="Weeks run Monday to Sunday in the report timezone. Drag to flip between weeks.")
+    prev_wk = wk - timedelta(weeks=1)
+    # oldest post collected per account: weeks before it were never fetched, so they show "–" instead of 0
+    oldest = dict(c.execute("SELECT pr.name, MIN(p.posted_at) FROM posts p JOIN properties pr ON pr.id=p.property_id "
+                            "GROUP BY pr.id").fetchall())
+    st.caption(f"Reel counts for the week of **{wk_label(wk)}** and the week before; 4-week average is the 4 weeks "
+               f"ending with the selected week. {metric_name().capitalize()} medians are for reels posted in the "
+               f"sidebar date range ({f.start:%b %-d} – {f.end:%b %-d}). “–” in a week column means that account's "
+               "history has not been collected back that far yet. ≈ marks reels whose 24h value came from a single "
+               "nearby snapshot. Your own properties (group “Ours”) are highlighted.")
     in_range = f.apply(df_all)
-    four = scoped[scoped["posted_dt"] >= now - timedelta(weeks=4)]
     rows = []
     for (prop, grp), g in scoped.groupby(["property", "grp"]):
         r = in_range[in_range["property"] == prop]
         cats = r["category_label"][r["category"].notna()]
+        pw = week_of[g.index]
+        since = pd.Timestamp(oldest[prop]).tz_convert(s.tz).date() if oldest.get(prop) else today
+
+        def count(start, n=1, pw=pw, since=since):
+            if since > start + timedelta(weeks=n, days=-1):
+                return None
+            return int(((pw >= start) & (pw < start + timedelta(weeks=n))).sum())
+
+        this_n, prev_n, four_n = count(wk), count(prev_wk), count(wk - timedelta(weeks=3), 4)
         rows.append({
             "Property": prop, "Group": grp,
-            "Reels / week": round(len(four[four["property"] == prop]) / 4, 2),
+            "Reels this week": this_n,
+            "Week before": prev_n,
+            "Change": this_n - prev_n if this_n is not None and prev_n is not None else None,
+            "Reels / week (4-wk avg)": round(four_n / 4, 2) if four_n is not None else None,
             f"Median {metric_name()}": med(r, "metric"),
             "Median views so far": med(r, "so_far"),
             "Views per 1K followers (24h)": med(r, "per_1k"),
@@ -102,14 +132,22 @@ if not empty_notice(c):
             "Last posted": local_label(g["posted_dt"].max(), s.tz),
             "Reels in range": len(r),
         })
-    lb = pd.DataFrame(rows).sort_values(["Reels / week", "Median views so far"], ascending=False)
+    lb = pd.DataFrame(rows).sort_values(["Reels this week", "Reels / week (4-wk avg)", "Median views so far"],
+                                        ascending=False, na_position="last")
 
     def hl(row):
         return [f"background-color: {OURS_BG}" if row["Group"] == "Ours" else "" for _ in row]
 
+    def as_text(v, fmt="{:,.0f}"):
+        return "–" if v is None or pd.isna(v) else fmt.format(v)
+
     for col in (f"Median {metric_name()}", "Median views so far", "Views per 1K followers (24h)"):
         lb[col] = lb[col].map(fmt_num)  # text so blanks show as "–" (Streamlit ignores Styler number formats)
-    st.dataframe(lb.style.apply(hl, axis=1).format({"Reels / week": "{:.2f}"}), hide_index=True, use_container_width=True,
+    for col in ("Reels this week", "Week before"):
+        lb[col] = lb[col].map(as_text)
+    lb["Change"] = lb["Change"].map(lambda v: as_text(v, "{:+.0f}") if v else as_text(v))
+    lb["Reels / week (4-wk avg)"] = lb["Reels / week (4-wk avg)"].map(lambda v: as_text(v, "{:.2f}"))
+    st.dataframe(lb.style.apply(hl, axis=1), hide_index=True, use_container_width=True,
                  height=min(38 + 35 * len(lb), 560))
 
     st.subheader("New since you last looked")
