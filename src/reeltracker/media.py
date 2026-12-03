@@ -1,4 +1,5 @@
-"""Media: download thumbnails, pull 4 frames from each reel video with ffmpeg, then delete the video."""
+"""Media: download thumbnails, pull 4 frames from each reel video with ffmpeg (then delete the video), and save
+the image of each photo / carousel post (a carousel's first image) as its thumbnail."""
 from __future__ import annotations
 
 import shutil
@@ -92,12 +93,51 @@ def process_reel(conn: sqlite3.Connection, post_id: int, item: dict, media_root:
     return status
 
 
+def shrink_image(path: Path, max_side: int = MAX_SIDE) -> None:
+    """Resize a downloaded photo in place so the longest side is at most `max_side` (saves disk and AI input)."""
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            if max(img.size) <= max_side:
+                return
+            img = img.convert("RGB")
+            img.thumbnail((max_side, max_side))
+            img.save(path, "JPEG", quality=85)
+    except Exception:  # noqa: BLE001 - keep the original file if it can't be read as an image
+        return
+
+
+def is_video(item: dict) -> bool:
+    return item.get("media_product_type") == "REELS" or item.get("media_type") == "VIDEO"
+
+
+def process_image_post(conn: sqlite3.Connection, post_id: int, item: dict, media_root: Path,
+                       fetch: Callable[[str, Path], None] = http_fetch, warn: Callable[[str], None] = print) -> str:
+    """Photo or carousel post: save its image (a carousel's first image) as thumb.jpg."""
+    d = post_dir(media_root, item["id"])
+    d.mkdir(parents=True, exist_ok=True)
+    status = "none"
+    url = item.get("media_url") or item.get("thumbnail_url")
+    if url:
+        try:
+            fetch(url, d / "thumb.jpg")
+            shrink_image(d / "thumb.jpg")
+            status = "thumb_only"
+        except Exception as e:  # noqa: BLE001
+            warn(f"image download failed for {item['id']}: {type(e).__name__}")
+    conn.execute("UPDATE posts SET media_status=?, media_url_available=? WHERE id=?",
+                 (status, 1 if item.get("media_url") else 0, post_id))
+    conn.commit()
+    return status
+
+
 VIDEO_MAX_AGE_DAYS = 30  # older reels found on an account's first poll get the thumbnail only
 
 
 def media_processor(settings, fetch: Callable[[str, Path], None] = http_fetch,
                     video_max_age_days: int = VIDEO_MAX_AGE_DAYS) -> Callable:
-    """Poller hook: process every new reel right away (signed media URLs expire)."""
+    """Poller hook: process every new post right away (signed media URLs expire)."""
     from datetime import timedelta
 
     from reeltracker.db import parse_ts, utcnow
@@ -105,7 +145,8 @@ def media_processor(settings, fetch: Callable[[str, Path], None] = http_fetch,
     def run(conn, items: list[tuple[int, dict]]) -> None:
         cutoff = utcnow() - timedelta(days=video_max_age_days)
         for post_id, item in items:
-            if not (item.get("media_product_type", "REELS") == "REELS" or item.get("media_type") == "VIDEO"):
+            if not is_video(item):
+                process_image_post(conn, post_id, item, settings.media_dir, fetch=fetch)
                 continue
             if item.get("timestamp") and parse_ts(item["timestamp"]) < cutoff:
                 item = {k: v for k, v in item.items() if k != "media_url"}

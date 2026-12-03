@@ -1,4 +1,4 @@
-"""What's Working: which categories, hooks and posting times earn the most views; specials & offers."""
+"""What's Working: which categories, hooks, formats and posting times earn the most; specials & offers."""
 import sys
 from pathlib import Path
 
@@ -12,6 +12,7 @@ from common import (  # noqa: E402
     PALETTE,
     conn,
     empty_notice,
+    kind,
     local_label,
     metric_name,
     page_header,
@@ -20,6 +21,7 @@ from common import (  # noqa: E402
     setup_page,
     sidebar_filters,
     status_bar,
+    words,
 )
 
 from reeltracker.metrics import fmt_num  # noqa: E402
@@ -27,26 +29,27 @@ from reeltracker.metrics import fmt_num  # noqa: E402
 MIN_24H = 8
 
 setup_page()
-page_header("What's Working", "Which kinds of reels earn the most views, and when comps post.")
 c = conn()
-status_bar(c)
 df_all = reels()
 f = sidebar_filters(df_all)
 s = settings()
+w = words()
+page_header("What's Working", f"Which kinds of {w['many']} earn the most {w['measure']}, and when comps post.")
+status_bar(c)
 
 if not empty_notice(c):
     df = f.apply(df_all)
     n24 = int(df["metric"].notna().sum())
-    options = [f"{metric_name().capitalize()}", "Views so far"]
+    options = [f"{metric_name().capitalize()}", w["so_far"].capitalize()]
     default = 0 if n24 >= MIN_24H else 1
-    choice = st.radio("Measure reels by", options, index=default, horizontal=True,
-                      help="24h = views 24 hours after posting (fair comparison). Views so far = latest count, which "
-                           "favours older reels.")
+    choice = st.radio(f"Measure {w['many']} by", options, index=default, horizontal=True,
+                      help=f"24h = {w['measure']} 24 hours after posting (fair comparison). {options[1]} = latest "
+                           f"count, which favours older {w['many']}.")
     col = "metric" if choice == options[0] else "so_far"
     if n24 < MIN_24H:
-        have = f"Only {n24} reels in range have" if n24 else "No reels in range have"
-        st.caption(f"{have} a 24h value yet (that needs hourly polling around each reel's 24-hour mark), "
-                   "so the charts default to views so far. Switch above once more 24h values come in.")
+        have = f"Only {n24} {w['many']} in range have" if n24 else f"No {w['many']} in range have"
+        st.caption(f"{have} a 24h value yet (that needs hourly polling around each {w['one']}'s 24-hour mark), "
+                   f"so the charts default to {w['so_far']}. Switch above once more 24h values come in.")
     unit = choice.lower()
     classified = df[df["category"].notna() & df[col].notna()]
 
@@ -62,7 +65,7 @@ if not empty_notice(c):
     a, b = st.columns(2)
     with a:
         if classified.empty:
-            st.info("No classified reels in this range yet.")
+            st.info(f"No classified {w['many']} in this range yet.")
         else:
             st.plotly_chart(bar(classified, "category_label", f"Median {unit} by category", "Category"),
                             use_container_width=True)
@@ -74,12 +77,21 @@ if not empty_notice(c):
             st.plotly_chart(bar(hooks, "hook_label", f"Median {unit} by hook style", "Hook style"),
                             use_container_width=True)
 
+    if kind() != "Reels":
+        fm = df[df[col].notna()]
+        if fm.empty:
+            st.info(f"No {w['many']} with numbers in this range yet.")
+        else:
+            st.plotly_chart(bar(fm, "format_label", f"Median {unit} by format", "Format"), use_container_width=True)
+            st.caption("Photo = single image · Carousel = several images · Reel = short video · Video = feed video. "
+                       "Meta gives no views for feed posts, so every format here is measured by likes + comments.")
+
     st.subheader("Best time to post")
     st.caption(f"Median {unit} by the day and hour comps posted ({s.timezone.replace('_', ' ')} time). "
-               "Numbers in cells are how many reels went out in that slot.")
+               f"Numbers in cells are how many {w['many']} went out in that slot.")
     t = df[df[col].notna()].copy()
     if t.empty:
-        st.info("No reels with numbers in this range yet.")
+        st.info(f"No {w['many']} with numbers in this range yet.")
     else:
         t["day"] = t["posted_local"].dt.day_of_week
         t["hour"] = t["posted_local"].dt.hour
@@ -99,7 +111,7 @@ if not empty_notice(c):
         st.subheader("People on screen vs. not")
         ppl = classified[classified["has_people"].notna()].copy()
         if ppl.empty:
-            st.info("No classified reels yet.")
+            st.info(f"No classified {w['many']} yet.")
         else:
             ppl["People"] = ppl["has_people"].map({1: "People on screen", 0: "No people"})
             g = ppl.groupby("People")[col].agg(["median", "count"]).reset_index()
@@ -113,12 +125,12 @@ if not empty_notice(c):
         st.subheader("Specials & offers")
         offers = df[df["promo_offer"].notna() & (df["promo_offer"].astype(str).str.strip() != "")]
         if offers.empty:
-            st.info("No specials or concessions advertised in comp reels in this range.")
+            st.info(f"No specials or concessions advertised in comp {w['many']} in this range.")
         else:
             tbl = pd.DataFrame({
-                "Property": offers["property"], "Offer": offers["promo_offer"],
+                "Property": offers["property"], "Format": offers["format_label"], "Offer": offers["promo_offer"],
                 "Posted": offers["posted_dt"].map(lambda d: local_label(d, s.tz)),
-                "Reel": offers["permalink"]})
+                "Link": offers["permalink"]})
             st.dataframe(tbl, hide_index=True, use_container_width=True,
-                         column_config={"Reel": st.column_config.LinkColumn("Reel", display_text="open ↗")})
+                         column_config={"Link": st.column_config.LinkColumn("Link", display_text="open ↗")})
 c.close()

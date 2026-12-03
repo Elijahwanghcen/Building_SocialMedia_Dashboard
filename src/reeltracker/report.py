@@ -1,4 +1,4 @@
-"""CSV exports (leaderboard, reels, frequency) and the terminal report."""
+"""CSV exports (leaderboard, reels, feed posts, frequency) and the terminal report."""
 from __future__ import annotations
 
 import csv
@@ -8,29 +8,34 @@ from pathlib import Path
 
 import pandas as pd
 
+from reeltracker.ai.classify import format_label
 from reeltracker.db import open_db, parse_ts, utcnow
 from reeltracker.metrics import fmt_num, frequency, leaderboard, print_leaderboard
 
-REEL_COLUMNS = ["property", "handle", "posted_at_local", "permalink", "category", "secondary_category", "summary",
+REEL_COLUMNS = ["property", "handle", "format", "posted_at_local", "permalink", "category", "secondary_category", "summary",
                 "hook_style", "has_people", "promo_offer", "features", "confidence", "views_1h", "views_6h",
                 "views_24h", "quality_24h", "views_72h", "views_7d", "likes_24h", "comments_24h", "engagement_24h",
                 "views_24h_per_1k_followers", "latest_views", "latest_likes", "latest_comments", "media"]
 FREQ_COLUMNS = ["property", "handle", "weeks", "reels_per_week", "posts_per_week", "median_gap_days", "mean_gap_days",
-                "reel_share", "days_since_last_reel"]
+                "reel_share", "days_since_last_reel", "feed_posts_per_week"]
 
 
-def reels_frame(conn, settings) -> pd.DataFrame:
+def reels_frame(conn, settings, kind: str = "reels") -> pd.DataFrame:
+    """One row per post. kind: "reels", "feed" (photos, carousels, feed videos) or "all"."""
+    where = {"reels": "p.is_reel=1", "feed": "p.is_reel=0", "all": "1=1"}[kind]
     rows = conn.execute(
-        "SELECT pr.name AS property, pr.handle, p.posted_at, p.permalink, c.category, c.secondary_category, c.summary, "
+        "SELECT pr.name AS property, pr.handle, p.media_type, p.is_reel, p.posted_at, p.permalink, c.category, "
+        "c.secondary_category, c.summary, "
         "c.hook_style, c.has_people, c.promo_offer, c.features_json, c.confidence, m.*, p.media_status AS media "
         "FROM posts p JOIN properties pr ON pr.id=p.property_id LEFT JOIN post_metrics m ON m.post_id=p.id "
         "LEFT JOIN current_classifications c ON c.post_id=p.id AND c.status='done' "
-        "WHERE p.is_reel=1 ORDER BY p.posted_at DESC").fetchall()
+        f"WHERE {where} ORDER BY p.posted_at DESC").fetchall()
     out = []
     for r in rows:
         d = dict(r)
         d["posted_at_local"] = parse_ts(d.pop("posted_at")).astimezone(settings.tz).strftime("%Y-%m-%d %H:%M")
         d["features"] = ", ".join(json.loads(d.pop("features_json") or "[]"))
+        d["format"] = format_label(d.pop("media_type"), d.pop("is_reel"))
         out.append({k: d.get(k) for k in REEL_COLUMNS})
     return pd.DataFrame(out, columns=REEL_COLUMNS)
 
@@ -53,6 +58,8 @@ def write_reports(conn, settings, out: Path) -> dict[str, Path]:
     lb.to_csv(paths["leaderboard"], index=False, quoting=csv.QUOTE_MINIMAL)
     paths["reels"] = out / "reels.csv"
     reels_frame(conn, settings).to_csv(paths["reels"], index=False)
+    paths["posts"] = out / "posts.csv"
+    reels_frame(conn, settings, "feed").to_csv(paths["posts"], index=False)
     paths["frequency"] = out / "frequency.csv"
     frequency_frame(conn, settings).to_csv(paths["frequency"], index=False)
     return paths

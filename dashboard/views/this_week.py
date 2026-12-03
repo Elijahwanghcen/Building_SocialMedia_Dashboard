@@ -1,4 +1,4 @@
-"""This Week: KPI tiles, comp leaderboard, and new reels since the last visit."""
+"""This Week: KPI tiles, comp leaderboard (with a week slider), and new posts since the last visit."""
 import json
 import sys
 from datetime import UTC, datetime, timedelta
@@ -22,16 +22,18 @@ from common import (  # noqa: E402
     sidebar_filters,
     status_bar,
     value_with_quality,
+    words,
 )
 
 from reeltracker.metrics import fmt_num  # noqa: E402
 
 setup_page()
-page_header("This Week", "How the comps' reels are doing, and who is posting the most.")
 c = conn()
-status_bar(c)
 df_all = reels()
 f = sidebar_filters(df_all)
+w = words()
+page_header("This Week", f"How the comps' {w['many']} are doing, and who is posting the most.")
+status_bar(c)
 
 if not empty_notice(c):
     s = settings()
@@ -52,31 +54,32 @@ if not empty_notice(c):
         return float(v.median()) if len(v) else None
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Reels posted by comps (7 days)", f"{len(this_wk):,}", delta=f"{len(this_wk) - len(last_wk):+d} vs prior week")
+    k1.metric(f"{w['Many']} posted by comps (7 days)", f"{len(this_wk):,}", delta=f"{len(this_wk) - len(last_wk):+d} vs prior week")
     m_now, m_prev = med(this_wk, "metric"), med(last_wk, "metric")
     if m_now is not None:
         delta = f"{(m_now - m_prev) / m_prev:+.0%} vs prior week" if m_prev else None
         k2.metric(f"Median {metric_name()} (7 days)", fmt_num(m_now), delta=delta,
-                  help="Views each reel had 24 hours after posting, from hourly snapshots (interpolated).")
+                  help=f"{w['measure'].capitalize()} each {w['one']} had 24 hours after posting, from hourly "
+                       "snapshots (interpolated).")
     else:
         so_far = med(this_wk, "so_far")
         k2.metric(f"Median {metric_name()} (7 days)", "–",
-                  help="Needs a snapshot near each reel's 24-hour mark; fills in as `serve` keeps polling.")
-        k2.caption(f"Not enough hourly snapshots yet · median views so far: **{fmt_num(so_far)}**")
+                  help=f"Needs a snapshot near each {w['one']}'s 24-hour mark; fills in as `serve` keeps polling.")
+        k2.caption(f"Not enough hourly snapshots yet · median {w['so_far']}: **{fmt_num(so_far)}**")
     top = this_wk.sort_values("so_far", ascending=False).head(1)
     if len(top):
         t = top.iloc[0]
-        k3.metric("Top reel (7 days, views so far)", fmt_num(t["so_far"]))
+        k3.metric(f"Top {w['one']} (7 days, {w['so_far']})", fmt_num(t["so_far"]))
         k3.markdown(f"<div class='rt-kpi-note'>{t['property']} · <a href='{t['permalink']}' target='_blank'>"
                     "open on Instagram ↗</a></div>", unsafe_allow_html=True)
     else:
-        k3.metric("Top reel (7 days)", "–")
+        k3.metric(f"Top {w['one']} (7 days)", "–")
     if len(this_wk):
         counts = this_wk.groupby("property").size().sort_values(ascending=False)
         prev_counts = last_wk.groupby("property").size()
         name = counts.index[0]
         k4.metric("Most active property (7 days)", name)
-        k4.markdown(f"<div class='rt-kpi-note'>{counts.iloc[0]} reels this week "
+        k4.markdown(f"<div class='rt-kpi-note'>{counts.iloc[0]} {w['many']} this week "
                     f"({counts.iloc[0] - int(prev_counts.get(name, 0)):+d} vs prior week)</div>",
                     unsafe_allow_html=True)
     else:
@@ -100,10 +103,10 @@ if not empty_notice(c):
     # oldest post collected per account: weeks before it were never fetched, so they show "–" instead of 0
     oldest = dict(c.execute("SELECT pr.name, MIN(p.posted_at) FROM posts p JOIN properties pr ON pr.id=p.property_id "
                             "GROUP BY pr.id").fetchall())
-    st.caption(f"Reel counts for the week of **{wk_label(wk)}** and the week before; 4-week average is the 4 weeks "
-               f"ending with the selected week. {metric_name().capitalize()} medians are for reels posted in the "
+    st.caption(f"{w['One']} counts for the week of **{wk_label(wk)}** and the week before; 4-week average is the 4 weeks "
+               f"ending with the selected week. {metric_name().capitalize()} medians are for {w['many']} posted in the "
                f"sidebar date range ({f.start:%b %-d} – {f.end:%b %-d}). “–” in a week column means that account's "
-               "history has not been collected back that far yet. ≈ marks reels whose 24h value came from a single "
+               f"history has not been collected back that far yet. ≈ marks {w['many']} whose 24h value came from a single "
                "nearby snapshot. Your own properties (group “Ours”) are highlighted.")
     in_range = f.apply(df_all)
     rows = []
@@ -121,18 +124,19 @@ if not empty_notice(c):
         this_n, prev_n, four_n = count(wk), count(prev_wk), count(wk - timedelta(weeks=3), 4)
         rows.append({
             "Property": prop, "Group": grp,
-            "Reels this week": this_n,
+            f"{w['Many']} this week": this_n,
             "Week before": prev_n,
             "Change": this_n - prev_n if this_n is not None and prev_n is not None else None,
-            "Reels / week (4-wk avg)": round(four_n / 4, 2) if four_n is not None else None,
+            f"{w['Many']} / week (4-wk avg)": round(four_n / 4, 2) if four_n is not None else None,
             f"Median {metric_name()}": med(r, "metric"),
-            "Median views so far": med(r, "so_far"),
-            "Views per 1K followers (24h)": med(r, "per_1k"),
+            f"Median {w['so_far']}": med(r, "so_far"),
+            w["per1k"]: med(r, "per_1k"),
             "Top category": cats.mode().iloc[0] if len(cats) else "–",
             "Last posted": local_label(g["posted_dt"].max(), s.tz),
-            "Reels in range": len(r),
+            f"{w['Many']} in range": len(r),
         })
-    lb = pd.DataFrame(rows).sort_values(["Reels this week", "Reels / week (4-wk avg)", "Median views so far"],
+    lb = pd.DataFrame(rows).sort_values([f"{w['Many']} this week", f"{w['Many']} / week (4-wk avg)",
+                                         f"Median {w['so_far']}"],
                                         ascending=False, na_position="last")
 
     def hl(row):
@@ -141,12 +145,13 @@ if not empty_notice(c):
     def as_text(v, fmt="{:,.0f}"):
         return "–" if v is None or pd.isna(v) else fmt.format(v)
 
-    for col in (f"Median {metric_name()}", "Median views so far", "Views per 1K followers (24h)"):
+    for col in (f"Median {metric_name()}", f"Median {w['so_far']}", w["per1k"]):
         lb[col] = lb[col].map(fmt_num)  # text so blanks show as "–" (Streamlit ignores Styler number formats)
-    for col in ("Reels this week", "Week before"):
+    for col in (f"{w['Many']} this week", "Week before"):
         lb[col] = lb[col].map(as_text)
     lb["Change"] = lb["Change"].map(lambda v: as_text(v, "{:+.0f}") if v else as_text(v))
-    lb["Reels / week (4-wk avg)"] = lb["Reels / week (4-wk avg)"].map(lambda v: as_text(v, "{:.2f}"))
+    avg_col = f"{w['Many']} / week (4-wk avg)"
+    lb[avg_col] = lb[avg_col].map(lambda v: as_text(v, "{:.2f}"))
     st.dataframe(lb.style.apply(hl, axis=1), hide_index=True, use_container_width=True,
                  height=min(38 + 35 * len(lb), 560))
 
@@ -165,7 +170,7 @@ if not empty_notice(c):
             pass
     since = pd.Timestamp(st.session_state["since"])
     new = scoped[scoped["first_seen_dt"] > since].sort_values("posted_dt", ascending=False)
-    st.caption(f"Reels first collected after {local_label(since.to_pydatetime(), s.tz)} · {len(new)} new")
+    st.caption(f"{w['Many']} first collected after {local_label(since.to_pydatetime(), s.tz)} · {len(new)} new")
     if new.empty:
         st.write("Nothing new since your last visit.")
     else:
@@ -176,7 +181,8 @@ if not empty_notice(c):
                 if img is not None:
                     st.image(img, use_container_width=True)
                 st.markdown(f"**{r['property']}**  \n<span class='rt-meta'>{local_label(r['posted_dt'], s.tz)}</span>  \n"
+                            f"<span class='rt-chip'>{r['format_label']}</span> "
                             f"<span class='rt-chip'>{r['category_label']}</span>  \n"
-                            f"<span class='rt-meta'>Views so far: {value_with_quality(r['so_far'], None)} · "
+                            f"<span class='rt-meta'>{w['so_far'].capitalize()}: {value_with_quality(r['so_far'], None)} · "
                             f"[open ↗]({r['permalink']})</span>", unsafe_allow_html=True)
 c.close()

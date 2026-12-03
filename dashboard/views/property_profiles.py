@@ -1,4 +1,4 @@
-"""Property Profiles: one property's cadence, category mix, followers and best reels vs the comp median."""
+"""Property Profiles: one property's cadence, category mix, followers and best posts vs the comp median."""
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,17 +22,19 @@ from common import (  # noqa: E402
     sidebar_filters,
     status_bar,
     value_with_quality,
+    words,
 )
 
 from reeltracker.metrics import fmt_num  # noqa: E402
 
 setup_page()
-page_header("Property Profiles", "Pick a property to see its posting rhythm and how it stacks up against the comps.")
 c = conn()
-status_bar(c)
 df_all = reels()
 f = sidebar_filters(df_all)
 s = settings()
+w = words()
+page_header("Property Profiles", "Pick a property to see its posting rhythm and how it stacks up against the comps.")
+status_bar(c)
 
 if not empty_notice(c):
     props = sorted(df_all["property"].unique())
@@ -55,9 +57,9 @@ if not empty_notice(c):
     def note(col, text):
         col.markdown(f"<div class='rt-kpi-note'>{text}</div>", unsafe_allow_html=True)
 
-    m1.metric("Reels per week (4 weeks)", f"{my_rate:.2f}")
+    m1.metric(f"{w['Many']} per week (4 weeks)", f"{my_rate:.2f}")
     note(m1, f"comp median {per_prop_rate.median():.2f}")
-    m2.metric("Median views so far (date range)", fmt_num(my_med))
+    m2.metric(f"Median {w['so_far']} (date range)", fmt_num(my_med))
     note(m2, f"comp median {fmt_num(so_far_med.median())}")
     m3.metric(f"Median {metric_name()}", fmt_num(my_24))
     note(m3, f"comp median {fmt_num(comp_24)}" if comp_24 == comp_24 else "comps: not enough 24h data yet")
@@ -69,29 +71,30 @@ if not empty_notice(c):
     with a:
         twelve = me[me["posted_dt"] >= now - timedelta(weeks=12)].copy()
         if twelve.empty:
-            st.info("No reels in the last 12 weeks.")
+            st.info(f"No {w['many']} in the last 12 weeks.")
         else:
             twelve["week"] = twelve["posted_local"].dt.tz_localize(None).dt.to_period("W-SUN").dt.start_time
             wk = twelve.groupby("week").size().reindex(
                 pd.period_range(end=pd.Timestamp(now).tz_localize(None), periods=12, freq="W-SUN").start_time,
                 fill_value=0).reset_index()
-            wk.columns = ["Week of", "Reels"]
-            fig = px.bar(wk, x="Week of", y="Reels", color_discrete_sequence=[PALETTE[0]])
+            wk.columns = ["Week of", w["Many"]]
+            fig = px.bar(wk, x="Week of", y=w["Many"], color_discrete_sequence=[PALETTE[0]])
             fig.add_hline(y=per_prop_rate.median(), line_dash="dot", line_color=PALETTE[5],
                           annotation_text=f"comp median {per_prop_rate.median():.2f}/week",
                           annotation_position="top left", annotation_bgcolor="rgba(255,255,255,0.85)")
-            fig.update_layout(height=320, title="Posting cadence (reels per week, last 12 weeks)",
-                              margin=dict(l=10, r=10, t=40, b=10), xaxis_title="Week of", yaxis_title="Reels posted")
+            fig.update_layout(height=320, title=f"Posting cadence ({w['many']} per week, last 12 weeks)",
+                              margin=dict(l=10, r=10, t=40, b=10), xaxis_title="Week of",
+                              yaxis_title=f"{w['Many']} posted")
             st.plotly_chart(fig, use_container_width=True)
     with b:
-        mix = me[me["category"].notna()].groupby("category_label").size().reset_index(name="Reels")
+        mix = me[me["category"].notna()].groupby("category_label").size().reset_index(name=w["Many"])
         if mix.empty:
-            st.info("No classified reels for this property yet.")
+            st.info(f"No classified {w['many']} for this property yet.")
         else:
-            fig = px.bar(mix.sort_values("Reels"), x="Reels", y="category_label", orientation="h",
-                         color_discrete_sequence=[PALETTE[2]], text="Reels")
-            fig.update_layout(height=320, title="Category mix (classified reels)", margin=dict(l=10, r=10, t=40, b=10),
-                              xaxis_title="Reels", yaxis_title="Category")
+            fig = px.bar(mix.sort_values(w["Many"]), x=w["Many"], y="category_label", orientation="h",
+                         color_discrete_sequence=[PALETTE[2]], text=w["Many"])
+            fig.update_layout(height=320, title=f"Category mix (classified {w['many']})",
+                              margin=dict(l=10, r=10, t=40, b=10), xaxis_title=w["Many"], yaxis_title="Category")
             st.plotly_chart(fig, use_container_width=True)
 
     if len(fol) >= 2:
@@ -103,7 +106,7 @@ if not empty_notice(c):
     else:
         st.caption(f"Followers trend: {len(fol)} daily snapshot so far; the line appears after the second day.")
 
-    st.subheader("Top 5 reels")
+    st.subheader(f"Top 5 {w['many']}")
     top = me.sort_values(["metric", "so_far"], ascending=False, na_position="last").head(5)
     cols = st.columns(5)
     for i, (_, r) in enumerate(top.iterrows()):
@@ -112,8 +115,9 @@ if not empty_notice(c):
             if img is not None:
                 st.image(img, use_container_width=True)
             st.markdown(f"<span class='rt-meta'>{local_label(r['posted_dt'], s.tz)}</span>  \n"
+                        f"<span class='rt-chip'>{r['format_label']}</span> "
                         f"<span class='rt-chip'>{r['category_label']}</span>  \n"
-                        f"<span class='rt-big'>{fmt_num(r['so_far'])}</span> <span class='rt-meta'>views so far · "
+                        f"<span class='rt-big'>{fmt_num(r['so_far'])}</span> <span class='rt-meta'>{w['so_far']} · "
                         f"{metric_name()}: {value_with_quality(r['metric'], r['metric_quality'])} · "
                         f"[open ↗]({r['permalink']})</span>", unsafe_allow_html=True)
 c.close()

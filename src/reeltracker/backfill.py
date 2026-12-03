@@ -3,7 +3,7 @@
 Order: (1) handles whose newest page is still all under 8 days old get more pages so every recent reel
 gets snapshots; (2) then ~90 days of history per handle, handles with the newest posts first.
 Usage headers are checked after every call; a rate-limit error or the usage threshold stops the pass.
-Reels first found by backfill are flagged `first_seen_late` (no true 24h numbers).
+Reels and feed posts first found by backfill are flagged `first_seen_late` (no true 24h numbers).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from datetime import datetime
 
 from reeltracker.db import iso, parse_ts, utcnow
 from reeltracker.graph import GraphError
-from reeltracker.poller import _upsert_post, is_reel
+from reeltracker.poller import _upsert_post, is_reel, needs_media
 
 HISTORY_DAYS = 90
 RECENT_HOURS = 192  # 8 days, same as the snapshot window
@@ -25,7 +25,8 @@ RECENT_HOURS = 192  # 8 days, same as the snapshot window
 class BackfillResult:
     calls: int = 0
     pages: int = 0
-    new_posts: int = 0
+    new_posts: int = 0  # older reels found
+    new_feed: int = 0  # older feed posts found
     snapshots: int = 0
     stopped: str = ""
     usage_pct: float = 0.0
@@ -84,7 +85,7 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
     conn.commit()
     start_calls = source.calls
     touched: set[int] = set()
-    new_reels: list[tuple[int, dict]] = []
+    new_media: list[tuple[int, dict]] = []
     errors: list[dict] = []
     if source.max_usage_pct >= stop_pct:
         res.stopped = f"usage {source.max_usage_pct:.0f}% already at/above {stop_pct:.0f}%"
@@ -105,6 +106,8 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                     if e.kind == "rate_limited":
                         res.stopped = f"rate-limit error (code {e.code}): {e.reason}"
                         res.regain_minutes = e.regain_minutes
+                    elif e.kind == "app_blocked":
+                        res.stopped = f"Meta refused the app (code {e.code}): {e.reason}"
                     else:  # account vanished or changed: the hourly poll reports it
                         conn.execute("UPDATE backfill_state SET phase='done', updated_at=? WHERE property_id=?",
                                      (iso(now), st["property_id"]))
@@ -115,13 +118,16 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                     posted = parse_ts(item["timestamp"])
                     if oldest is None or posted < parse_ts(oldest):
                         oldest = iso(posted)
-                    if not is_reel(item):
-                        continue
                     touched.add(post_id)
                     if new:
                         conn.execute("UPDATE posts SET first_seen_late=1 WHERE id=?", (post_id,))
-                        res.new_posts += 1
-                        new_reels.append((post_id, item))
+                        if is_reel(item):
+                            res.new_posts += 1
+                        else:
+                            res.new_feed += 1
+                        new_media.append((post_id, item))
+                    elif needs_media(conn, post_id, item, now):
+                        new_media.append((post_id, item))
                     age_h = (now - posted).total_seconds() / 3600
                     if 0 <= age_h < RECENT_HOURS:
                         conn.execute("INSERT INTO snapshots(post_id, captured_at, age_hours, view_count, like_count, "
@@ -146,8 +152,8 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                 break
 
     conn.commit()
-    if media_fn and new_reels:
-        media_fn(conn, new_reels)
+    if media_fn and new_media:
+        media_fn(conn, new_media)
     if touched:
         from reeltracker.metrics import recompute
 
@@ -155,8 +161,8 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
     res.calls = source.calls - start_calls
     res.usage_pct = source.max_usage_pct
     conn.execute("UPDATE poll_runs SET finished_at=?, api_calls=?, new_posts=?, snapshots=?, errors_json=?, "
-                 "max_usage_pct=? WHERE id=?", (iso(now if mode == "fixtures" else utcnow()), res.calls, res.new_posts,
-                                                res.snapshots, json.dumps(errors), res.usage_pct, run_id))
+                 "max_usage_pct=? WHERE id=?", (iso(now if mode == "fixtures" else utcnow()), res.calls,
+                                                res.new_posts + res.new_feed, res.snapshots, json.dumps(errors), res.usage_pct, run_id))
     conn.commit()
     res.progress = progress(conn)
     return res
@@ -175,6 +181,7 @@ def summary(res: BackfillResult, now: datetime | None = None) -> str:
         phases[p["phase"]] = phases.get(p["phase"], 0) + 1
     days = [(now - parse_ts(p["oldest_seen_at"])).days for p in res.progress if p["oldest_seen_at"]]
     cover = f", median history covered {sorted(days)[len(days) // 2]} days" if days else ""
-    return (f"backfill: {res.calls} calls, {res.pages} pages, {res.new_posts} older posts found, {res.snapshots} snapshots"
+    return (f"backfill: {res.calls} calls, {res.pages} pages, {res.new_posts} older reels + {res.new_feed} older feed posts found, "
+            f"{res.snapshots} snapshots"
             f"; usage {res.usage_pct:.0f}%; handles by phase {phases}{cover}"
             + (f"; stopped: {res.stopped}" if res.stopped else "; finished everything this pass allowed"))

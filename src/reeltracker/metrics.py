@@ -1,4 +1,6 @@
-"""Metrics: views at fixed ages (interpolated from snapshots), posting frequency, comp leaderboard."""
+"""Metrics: views / likes / comments at fixed ages (interpolated from snapshots), posting frequency, comp leaderboard.
+
+Every post gets metrics; reels are measured by views, feed posts (no views from Meta) by likes + comments."""
 from __future__ import annotations
 
 import sqlite3
@@ -53,7 +55,8 @@ def metric_column(settings) -> str:
 def recompute(conn: sqlite3.Connection, post_ids: list[int] | None = None, settings=None,
               now: datetime | None = None) -> int:
     now = now or utcnow()
-    q = "SELECT id, property_id, posted_at, first_seen_late FROM posts WHERE is_reel=1"
+    q = ("SELECT id, property_id, posted_at, first_seen_late, latest_view_count, latest_like_count, "
+         "latest_comments_count FROM posts WHERE 1=1")
     args: tuple = ()
     if post_ids is not None:
         if not post_ids:
@@ -81,18 +84,24 @@ def recompute(conn: sqlite3.Connection, post_ids: list[int] | None = None, setti
         fol = conn.execute(
             "SELECT followers_count FROM account_snapshots WHERE property_id=? AND followers_count IS NOT NULL "
             "ORDER BY ABS(julianday(captured_at) - julianday(?)) LIMIT 1", (p["property_id"], p["posted_at"])).fetchone()
-        v24 = vals["views_24h"]
+        v24, e24 = vals["views_24h"], vals["engagement_24h"]
         vals["views_24h_per_1k_followers"] = (v24 / fol[0] * 1000) if (v24 is not None and fol and fol[0]) else None
+        vals["engagement_24h_per_1k_followers"] = (e24 / fol[0] * 1000) if (e24 is not None and fol and fol[0]) else None
         last = snaps[-1] if snaps else None
+
+        def latest(post_col, snap_col, last=last, p=p):
+            """Counts from the most recent fetch (stored on the post), else the last snapshot."""
+            return p[post_col] if p[post_col] is not None else (last[snap_col] if last else None)
+
         cols = ["views_1h", "views_6h", "views_24h", "views_72h", "views_7d", "quality_1h", "quality_6h",
                 "quality_24h", "quality_72h", "quality_7d", "likes_24h", "comments_24h", "engagement_24h",
-                "quality_engagement_24h", "views_24h_per_1k_followers"]
+                "quality_engagement_24h", "views_24h_per_1k_followers", "engagement_24h_per_1k_followers"]
         conn.execute(
             f"INSERT INTO post_metrics(post_id, {', '.join(cols)}, latest_views, latest_likes, latest_comments, computed_at) "
             f"VALUES (?, {', '.join('?' * len(cols))}, ?, ?, ?, ?) ON CONFLICT(post_id) DO UPDATE SET "
             + ", ".join(f"{c}=excluded.{c}" for c in [*cols, "latest_views", "latest_likes", "latest_comments", "computed_at"]),
-            (p["id"], *[vals[c] for c in cols], last["view_count"] if last else None,
-             last["like_count"] if last else None, last["comments_count"] if last else None, iso(now)))
+            (p["id"], *[vals[c] for c in cols], latest("latest_view_count", "view_count"),
+             latest("latest_like_count", "like_count"), latest("latest_comments_count", "comments_count"), iso(now)))
         n += 1
     conn.commit()
     return n
@@ -118,6 +127,7 @@ def frequency(conn: sqlite3.Connection, property_id: int, tz: str = "America/Chi
         "weeks": weeks,
         "reels_per_week": len(reels) / weeks,
         "posts_per_week": len(rows) / weeks,
+        "feed_posts_per_week": (len(rows) - len(reels)) / weeks,
         "median_gap_days": statistics.median(gaps) if gaps else None,
         "mean_gap_days": statistics.mean(gaps) if gaps else None,
         "reel_share": (len(reels) / len(rows)) if rows else None,
@@ -144,11 +154,15 @@ def leaderboard(conn: sqlite3.Connection, settings=None, now: datetime | None = 
         latest = [r["latest"] for r in recs if r["latest"] is not None]
         cats = conn.execute(
             "SELECT c.category FROM current_classifications c JOIN posts po ON po.id=c.post_id "
-            "WHERE po.property_id=? AND c.status='done' AND po.posted_at>=?", (p["id"], since)).fetchall()
+            "WHERE po.property_id=? AND po.is_reel=1 AND c.status='done' AND po.posted_at>=?", (p["id"], since)).fetchall()
         top = Counter(r[0] for r in cats).most_common(1)
         fol = conn.execute("SELECT followers_count FROM account_snapshots WHERE property_id=? ORDER BY captured_at DESC "
                            "LIMIT 1", (p["id"],)).fetchone()
         last = conn.execute("SELECT MAX(posted_at) FROM posts WHERE property_id=? AND is_reel=1", (p["id"],)).fetchone()[0]
+        feed = [r[0] for r in conn.execute(
+            "SELECT COALESCE(m.latest_likes, 0) + COALESCE(m.latest_comments, 0) FROM posts po JOIN post_metrics m "
+            "ON m.post_id=po.id WHERE po.property_id=? AND po.is_reel=0 AND po.posted_at>=? AND "
+            "(m.latest_likes IS NOT NULL OR m.latest_comments IS NOT NULL)", (p["id"], since))]
         out.append({
             "property": p["name"], "handle": p["handle"], "group": p["grp"] or "Comps", "status": p["status"],
             "followers": fol[0] if fol else None,
@@ -161,6 +175,8 @@ def leaderboard(conn: sqlite3.Connection, settings=None, now: datetime | None = 
             "median_24h_per_1k": statistics.median(per1k) if per1k else None,
             "top_category": top[0][0] if top else None,
             "last_posted": last,
+            "feed_posts_per_week": round(f4["feed_posts_per_week"], 2),
+            "median_feed_likes_comments": statistics.median(feed) if feed else None,
         })
     out.sort(key=lambda r: (r["median_24h"] is None, -(r["median_24h"] or 0), -(r["median_latest_views"] or 0)))
     return out

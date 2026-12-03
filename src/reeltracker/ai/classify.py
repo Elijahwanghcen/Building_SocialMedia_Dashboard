@@ -1,4 +1,4 @@
-"""Classify reels (category, summary, hook, offers...) through the claude CLI."""
+"""Classify reels and feed posts (category, summary, hook, offers...) through the claude CLI."""
 from __future__ import annotations
 
 import json
@@ -39,13 +39,33 @@ def prompt_text() -> str:
     return (resources.files("reeltracker.ai") / "prompts" / "classify.md").read_text(encoding="utf8")
 
 
+FORMAT_NOTES = {
+    "Reel": "Reel (short video)",
+    "Photo": "Photo post (single image)",
+    "Carousel": "Carousel post (several images; only the first image is attached)",
+    "Video": "Feed video (not a reel)",
+}
+
+
+def format_label(media_type: str | None, is_reel) -> str:
+    """Reel / Photo / Carousel / Video."""
+    if is_reel:
+        return "Reel"
+    return {"CAROUSEL_ALBUM": "Carousel", "VIDEO": "Video"}.get(media_type or "", "Photo")
+
+
 def build_input(post: sqlite3.Row, tz) -> str:
     caption = post["caption"] or ""
     tags = " ".join(re.findall(r"#\w+", caption)) or "(none)"
     posted = parse_ts(post["posted_at"]).astimezone(tz).strftime("%a %b %d %Y, %I:%M %p %Z")
-    dur = f"{post['duration_s']:.0f} seconds" if post["duration_s"] else "unknown"
-    return (f"Property: {post['prop_name']} (@{post['handle']})\nPosted: {posted}\nLength: {dur}\n"
-            f"Hashtags: {tags}\nCaption:\n{caption or '(no caption)'}\n")
+    fmt = format_label(post["media_type"], post["is_reel"])
+    if post["is_reel"] or post["media_type"] == "VIDEO":
+        dur = f"{post['duration_s']:.0f} seconds" if post["duration_s"] else "unknown"
+        length = f"Length: {dur}\n"
+    else:
+        length = ""
+    return (f"Property: {post['prop_name']} (@{post['handle']})\nFormat: {FORMAT_NOTES[fmt]}\nPosted: {posted}\n"
+            f"{length}Hashtags: {tags}\nCaption:\n{caption or '(no caption)'}\n")
 
 
 def _store(conn, post_id: int, model: str, status: str, out: dict | None, inputs: str, raw: dict | None) -> None:
@@ -67,12 +87,17 @@ POST_SQL = ("SELECT p.*, pr.name AS prop_name, pr.handle FROM posts p JOIN prope
 
 def classify_post(conn: sqlite3.Connection, settings, post_id: int, model: str | None = None,
                   runner: Callable = claude_cli.run) -> str:
-    """Classify one reel; returns the stored status (done / failed). Raises UsageLimitError (row left pending)."""
+    """Classify one post (reel or feed); returns the stored status (done / failed). Raises UsageLimitError (row left pending)."""
     model = model or settings.classify_model
     post = conn.execute(POST_SQL, (post_id,)).fetchone()
     cats = load_comp_config(settings.properties_path)["categories"]
     images = media_files(settings.media_dir, post["ig_media_id"])
-    inputs = ("frames" if images and images[0].name.startswith("frame_") else "thumbnail" if images else "no_images")
+    if images and images[0].name.startswith("frame_"):
+        inputs = "frames"
+    elif images:
+        inputs = "thumbnail" if (post["is_reel"] or post["media_type"] == "VIDEO") else "image"
+    else:
+        inputs = "no_images"
     inputs += "+caption"
     try:
         res = runner(prompt_text(), schema=classify_schema(cats), model=model, image_paths=images,
@@ -88,9 +113,10 @@ def classify_post(conn: sqlite3.Connection, settings, post_id: int, model: str |
 
 
 def pending_post_ids(conn: sqlite3.Connection, limit: int | None = None, max_age_days: int | None = None) -> list[int]:
-    """Reels whose media step has run and that have no current 'done' classification, newest first."""
+    """Posts (reels and feed posts) whose media step has run and that have no current 'done' classification,
+    newest first. Feed posts saved before feed tracking have media_status NULL and are skipped."""
     q = ("SELECT p.id FROM posts p LEFT JOIN current_classifications c ON c.post_id=p.id "
-         "WHERE p.is_reel=1 AND COALESCE(p.media_status,'pending')<>'pending' AND (c.id IS NULL OR c.status<>'done')")
+         "WHERE p.media_status IS NOT NULL AND p.media_status<>'pending' AND (c.id IS NULL OR c.status<>'done')")
     args: list = []
     if max_age_days:
         q += " AND p.posted_at >= ?"
@@ -133,15 +159,16 @@ def run_classify_cli(settings, pending: bool, limit: int | None, model: str | No
             counts = {status: 1}
         else:
             ids = pending_post_ids(conn, limit)
-            print(f"classifying {len(ids)} reel(s) with model {model or settings.classify_model} via claude CLI…",
+            print(f"classifying {len(ids)} post(s) (reels and feed posts) with model {model or settings.classify_model} via claude CLI…",
                   flush=True)
             counts = classify_pending(conn, settings, limit=limit, model=model)
-        print(f"{'property':<28}{'posted':<12}{'status':<8}{'category':<26}{'inputs':<18}summary")
+        print(f"{'property':<28}{'posted':<12}{'format':<10}{'status':<8}{'category':<26}{'inputs':<18}summary")
         for pid in ids:
-            r = conn.execute("SELECT pr.name, p.posted_at, c.status, c.category, c.inputs_used, c.summary FROM posts p "
+            r = conn.execute("SELECT pr.name, p.posted_at, c.status, c.category, c.inputs_used, c.summary, "
+                             "p.media_type, p.is_reel FROM posts p "
                              "JOIN properties pr ON pr.id=p.property_id LEFT JOIN current_classifications c "
                              "ON c.post_id=p.id WHERE p.id=?", (pid,)).fetchone()
-            print(f"{r[0][:27]:<28}{(r[1] or '')[:10]:<12}{r[2] or '-':<8}{r[3] or '-':<26}{r[4] or '-':<18}"
+            print(f"{r[0][:27]:<28}{(r[1] or '')[:10]:<12}{format_label(r[6], r[7]):<10}{r[2] or '-':<8}{r[3] or '-':<26}{r[4] or '-':<18}"
                   f"{(r[5] or '')[:90]}")
         print(f"result: {counts}")
         return 0

@@ -20,16 +20,19 @@ status_bar(c)
 s = settings()
 
 reels_df = reels_frame(c, s)
+posts_df = reels_frame(c, s, "feed")
 snaps_df = pd.read_sql_query(
-    "SELECT pr.name AS property, p.permalink, sn.captured_at, sn.age_hours, sn.view_count, sn.like_count, "
+    "SELECT pr.name AS property, CASE WHEN p.is_reel=1 THEN 'reel' ELSE 'feed' END AS kind, p.permalink, sn.captured_at, sn.age_hours, sn.view_count, sn.like_count, "
     "sn.comments_count FROM snapshots sn JOIN posts p ON p.id=sn.post_id JOIN properties pr ON pr.id=p.property_id "
     "ORDER BY sn.captured_at DESC", c)
 lb_df = pd.DataFrame(leaderboard(c, s))
 
 st.subheader("Downloads")
-st.caption(f"{len(reels_df):,} reels · {len(snaps_df):,} snapshots · {len(lb_df):,} properties")
-cols = st.columns(3)
-for col, (name, df) in zip(cols, [("reels", reels_df), ("snapshots", snaps_df), ("leaderboard", lb_df)], strict=True):
+st.caption(f"{len(reels_df):,} reels · {len(posts_df):,} feed posts (photos, carousels) · {len(snaps_df):,} snapshots · "
+           f"{len(lb_df):,} properties")
+cols = st.columns(4)
+sets = [("reels", reels_df), ("posts", posts_df), ("snapshots", snaps_df), ("leaderboard", lb_df)]
+for col, (name, df) in zip(cols, sets, strict=True):
     with col, st.container(border=True):
         st.markdown(f"**{name.capitalize()}**")
         st.download_button(f"Download {name}.csv", df.to_csv(index=False), file_name=f"{name}.csv", mime="text/csv",

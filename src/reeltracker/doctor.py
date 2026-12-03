@@ -92,8 +92,8 @@ def run_doctor(settings, write_ig_id: bool = False, skip_live: bool = False) -> 
         from reeltracker.db import open_db
 
         conn = open_db(settings)
-        n_posts = conn.execute("SELECT COUNT(*) FROM posts WHERE is_reel=1").fetchone()[0]
-        rep.line("PASS", "database", f"{settings.db_path} ({n_posts} reels tracked)")
+        n_reels, n_feed = conn.execute("SELECT SUM(is_reel=1), SUM(is_reel=0) FROM posts").fetchone()
+        rep.line("PASS", "database", f"{settings.db_path} ({n_reels or 0} reels, {n_feed or 0} feed posts tracked)")
     except Exception as e:  # noqa: BLE001
         conn = None
         rep.line("FAIL", "database", str(e))

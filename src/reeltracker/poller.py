@@ -1,4 +1,4 @@
-"""Polling: fetch each tracked account's recent media, record new reels and view snapshots."""
+"""Polling: fetch each tracked account's recent media, record new reels and feed posts, and snapshots."""
 from __future__ import annotations
 
 import json
@@ -26,7 +26,8 @@ class HandleRow:
     status: str
     reels_seen: int = 0  # reels tracked for this handle so far (this poll, earlier polls, backfill)
     this_poll: int = 0  # reels on the pages fetched in this poll
-    new: int = 0
+    new: int = 0  # new reels
+    new_feed: int = 0  # new feed posts (photos, carousels, non-reel videos)
     snapshots: int = 0
     detail: str = ""
 
@@ -66,17 +67,35 @@ def _upsert_post(conn: sqlite3.Connection, prop_id: int, item: dict, now: dateti
     reel = 1 if is_reel(item) else 0
     if row:
         conn.execute("UPDATE posts SET caption=?, thumbnail_url=COALESCE(?, thumbnail_url), last_seen_at=?, "
-                     "permalink=COALESCE(?, permalink) WHERE id=?",
-                     (item.get("caption"), item.get("thumbnail_url"), iso(now), item.get("permalink"), row["id"]))
+                     "permalink=COALESCE(?, permalink), latest_view_count=?, latest_like_count=?, "
+                     "latest_comments_count=?, counts_at=? WHERE id=?",
+                     (item.get("caption"), item.get("thumbnail_url"), iso(now), item.get("permalink"),
+                      item.get("view_count"), item.get("like_count"), item.get("comments_count"), iso(now), row["id"]))
         return row["id"], False
     cur = conn.execute(
         "INSERT INTO posts(ig_media_id, property_id, shortcode, permalink, media_type, media_product_type, is_reel, "
-        "caption, posted_at, first_seen_at, thumbnail_url, media_url_available, media_status, last_seen_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "caption, posted_at, first_seen_at, thumbnail_url, media_url_available, media_status, last_seen_at, "
+        "latest_view_count, latest_like_count, latest_comments_count, counts_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (item["id"], prop_id, shortcode(item.get("permalink")), item.get("permalink"), item.get("media_type"),
          item.get("media_product_type"), reel, item.get("caption"), iso(parse_ts(item["timestamp"])), iso(now),
-         item.get("thumbnail_url"), 1 if item.get("media_url") else 0, "pending" if reel else None, iso(now)))
+         item.get("thumbnail_url"), 1 if item.get("media_url") else 0, "pending", iso(now),
+         item.get("view_count"), item.get("like_count"), item.get("comments_count"), iso(now)))
     return cur.lastrowid, True
+
+
+MEDIA_REQUEUE_DAYS = 30  # feed posts saved before feed tracking get a thumbnail + classification if this recent
+
+
+def needs_media(conn: sqlite3.Connection, post_id: int, item: dict, now: datetime) -> bool:
+    """True for a post saved before feed tracking (media_status NULL) that is recent enough to process now."""
+    row = conn.execute("SELECT media_status FROM posts WHERE id=?", (post_id,)).fetchone()
+    if row is None or row[0] is not None:
+        return False
+    if now - parse_ts(item["timestamp"]) > timedelta(days=MEDIA_REQUEUE_DAYS):
+        return False
+    conn.execute("UPDATE posts SET media_status='pending' WHERE id=?", (post_id,))
+    return True
 
 
 def _account_snapshot(conn, prop_id: int, account: dict, now: datetime) -> None:
@@ -124,7 +143,8 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
     rate_limited, regain = False, None
     rows: list[HandleRow] = []
     errors: list[dict] = []
-    new_reels: list[tuple[int, dict]] = []
+    new_reels: list[int] = []
+    new_media: list[tuple[int, dict]] = []  # new posts of any format (and recent legacy feed posts) for the media step
     touched: set[int] = set()
     total_snaps = 0
     paused = False
@@ -164,15 +184,21 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                     post_id, new = _upsert_post(conn, p["id"], item, now)
                     posted = parse_ts(item["timestamp"])
                     oldest = posted if oldest is None or posted < oldest else oldest
-                    if not is_reel(item):
-                        continue
-                    row.this_poll += 1
                     touched.add(post_id)
+                    reel = is_reel(item)
                     if new:
-                        row.new += 1
-                        new_reels.append((post_id, item))
-                        if notify_fn:
-                            notify_fn(p, item)
+                        new_media.append((post_id, item))
+                        if reel:
+                            row.new += 1
+                            new_reels.append(post_id)
+                            if notify_fn:
+                                notify_fn(p, item)
+                        else:
+                            row.new_feed += 1
+                    elif needs_media(conn, post_id, item, now):
+                        new_media.append((post_id, item))
+                    if reel:
+                        row.this_poll += 1
                     age_h = (now - posted).total_seconds() / 3600
                     if 0 <= age_h < max_age_h:
                         conn.execute("INSERT INTO snapshots(post_id, captured_at, age_hours, view_count, like_count, "
@@ -197,6 +223,10 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                 paused = rate_limited = True
                 regain = e.regain_minutes
                 row.status, row.detail = "skipped", f"rate limited (code {e.code}): {e.reason}"
+            elif kind == "app_blocked":  # app-wide: stop now, keep each handle's last real status
+                paused = True
+                row.status, row.detail = "skipped", (f"Meta refused the app (code {e.code}/{e.subcode}): {e.reason} "
+                                                     "ACTION NEEDED: check the app in developers.facebook.com")
             else:
                 status = kind if kind in ("not_found", "not_business") else "error"
                 conn.execute("UPDATE properties SET status=?, status_detail=?, last_polled_at=? WHERE id=?",
@@ -208,8 +238,8 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
         row.reels_seen = conn.execute("SELECT COUNT(*) FROM posts WHERE property_id=? AND is_reel=1",
                                       (p["id"],)).fetchone()[0]
 
-    if media_fn and new_reels:
-        media_fn(conn, new_reels)
+    if media_fn and new_media:
+        media_fn(conn, new_media)
     if touched:
         from reeltracker.metrics import recompute
 
@@ -217,7 +247,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
 
     usage = source.max_usage_pct
     nxt = _next_interval(conn, base_interval, usage)
-    new_total = sum(r.new for r in rows)
+    new_total = sum(r.new + r.new_feed for r in rows)
     conn.execute("UPDATE poll_runs SET finished_at=?, api_calls=?, new_posts=?, snapshots=?, errors_json=?, "
                  "max_usage_pct=?, next_interval_minutes=? WHERE id=?",
                  (iso(utcnow() if mode == "live" else now), source.calls, new_total, total_snaps,
@@ -225,16 +255,19 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
     conn.commit()
     remaining = [r.handle for r in rows if r.status == "skipped"]
     return PollResult(run_id, rows, source.calls, new_total, total_snaps, errors, usage, paused, nxt,
-                      [pid for pid, _ in new_reels], rate_limited, regain, remaining)
+                      new_reels, rate_limited, regain, remaining)
 
 
 def format_table(result: PollResult) -> str:
-    head = f"{'handle':<26}{'status':<14}{'reels_seen':>11}{'this_poll':>10}{'new':>6}{'snapshots':>11}  detail"
+    head = (f"{'handle':<26}{'status':<14}{'reels_seen':>11}{'this_poll':>10}{'new':>6}{'new_feed':>9}"
+            f"{'snapshots':>11}  detail")
     lines = [head, "-" * len(head)]
     for r in result.rows:
-        lines.append(f"{r.handle:<26}{r.status:<14}{r.reels_seen:>11}{r.this_poll:>10}{r.new:>6}{r.snapshots:>11}  "
+        lines.append(f"{r.handle:<26}{r.status:<14}{r.reels_seen:>11}{r.this_poll:>10}{r.new:>6}{r.new_feed:>9}"
+                     f"{r.snapshots:>11}  "
                      f"{r.detail[:110]}")
-    lines.append("reels_seen = reels tracked for the handle so far (polls + backfill); this_poll = reels on this poll's pages")
+    lines.append("reels_seen = reels tracked for the handle so far (polls + backfill); this_poll = reels on this poll's "
+                 "pages; new / new_feed = new reels / new feed posts (photos, carousels)")
     lines.append("")
     lines.append(f"api_calls={result.api_calls} new_posts={result.new_posts} snapshots={result.snapshots} "
                  f"errors={len(result.errors)} max_usage={result.max_usage_pct:.0f}% "
@@ -307,7 +340,10 @@ def poll_and_backfill(settings) -> PollResult:
     result = run_poll(settings)
     print(format_table(result), flush=True)
     if not result.paused and result.max_usage_pct < BACKFILL_STOP_PCT:
-        print(summary(run_backfill(settings)), flush=True)
+        try:
+            print(summary(run_backfill(settings)), flush=True)
+        except GraphError as e:
+            print(f"backfill: skipped this run ({e.reason})", flush=True)
     else:
         print("backfill: skipped this run (poll was paused or usage is high)", flush=True)
     return result

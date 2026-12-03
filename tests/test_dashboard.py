@@ -111,3 +111,29 @@ def test_leaderboard_week_slider_flips_weeks(conn, settings, monkeypatch):
     assert counts.sum() > 0
     at.select_slider(key="lb_week").set_value(datetime(2026, 11, 23).date()).run()
     assert not at.exception
+
+
+@pytest.mark.parametrize("page", PAGES[:4])  # the pages with sidebar filters
+@pytest.mark.parametrize("mode", ["Feed posts", "Reels + feed posts"])
+def test_pages_render_for_feed_posts(page, mode, conn, settings, monkeypatch):
+    monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
+    _fill(conn, settings)
+    at = AppTest.from_file(str(DASH / "views" / f"{page}.py"), default_timeout=60)
+    at.session_state["f_kind"] = mode
+    at.session_state["f_dates"] = (datetime(2026, 11, 1).date(), datetime(2026, 12, 31).date())
+    at.run()
+    assert not at.exception, at.exception
+    assert at.radio(key="_f_kind").value == mode
+
+
+def test_switch_changes_leaderboard_measure(conn, settings, monkeypatch):
+    monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
+    _fill(conn, settings)
+    at = AppTest.from_file(str(DASH / "views" / "this_week.py"), default_timeout=60)
+    at.run()
+    assert "Median views so far" in at.dataframe[0].value.columns
+    at.radio(key="_f_kind").set_value("Feed posts").run()
+    assert not at.exception
+    cols = set(at.dataframe[0].value.columns)
+    assert {"Posts this week", "Median likes + comments so far", "Median 24h likes + comments"} <= cols
+    assert at.metric[0].label == "Posts posted by comps (7 days)"

@@ -10,6 +10,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from reeltracker.ai.classify import format_label
 from reeltracker.config import load_settings
 from reeltracker.db import connect, migrate, parse_ts
 from reeltracker.metrics import fmt_num
@@ -104,25 +105,49 @@ def status_bar(c) -> None:
     else:
         nxt_txt = "next poll: when `reeltracker serve` is running"
     st.caption(f"🔄 Last updated {ago(lp)} · {nxt_txt} · times shown in {s.timezone.replace('_', ' ')} · "
-               f"main metric: 24h {s.metric_label.lower()}")
+               f"main metric: {metric_name()}")
 
 
 def empty_notice(c) -> bool:
     """True (and shows a friendly notice) when there is nothing to show yet."""
-    n = c.execute("SELECT COUNT(*) FROM posts WHERE is_reel=1").fetchone()[0]
+    n = c.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     if n:
         return False
     nxt = serve_state().get("next_poll_at")
     when = parse_ts(nxt).astimezone(settings().tz).strftime("%-I:%M %p") if nxt else "as soon as `reeltracker serve` starts"
-    st.info(f"No data yet: first poll runs at {when}. This page fills in automatically once reels are collected.")
+    st.info(f"No data yet: first poll runs at {when}. This page fills in automatically once posts are collected.")
     return True
+
+
+KINDS = ["Reels", "Feed posts", "Reels + feed posts"]
+
+
+def kind() -> str:
+    """Which posts the dashboard shows: the sidebar's Reels / Feed posts / both switch (kept across pages)."""
+    k = st.session_state.get("f_kind", KINDS[0])
+    return k if k in KINDS else KINDS[0]
+
+
+def by_views() -> bool:
+    """Reels are measured by views; feed posts (and mixed views) by likes + comments, since Meta gives no feed views."""
+    return kind() == "Reels" and settings().views_available
+
+
+def words() -> dict:
+    """Labels for the current switch: nouns and the metric names."""
+    one, many = ("reel", "reels") if kind() == "Reels" else ("post", "posts")
+    measure = "views" if by_views() else "likes + comments"
+    return {"one": one, "many": many, "One": one.capitalize(), "Many": many.capitalize(), "measure": measure,
+            "so_far": f"{measure} so far", "per1k": f"{measure.capitalize()} per 1K followers (24h)"}
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def load_reels(db_path: str, db_mtime: float) -> pd.DataFrame:  # noqa: ARG001 - cache key
+    """Every post (reels and feed posts) with metrics and classification; reels() picks the ones to show."""
     c = conn()
     df = pd.read_sql_query(
         "SELECT p.id AS post_id, p.ig_media_id, p.permalink, p.caption, p.posted_at, p.first_seen_at, p.media_status, "
+        "p.is_reel, p.media_type, m.engagement_24h_per_1k_followers AS eng_per_1k, "
         "p.duration_s, p.first_seen_late, pr.id AS property_id, pr.name AS property, pr.handle, COALESCE(pr.grp,'Comps') AS grp, "
         "pr.submarket, c.category, c.secondary_category, c.summary, c.on_screen_text, c.features_json, c.hook_style, "
         "c.has_people, c.promo_offer, c.confidence, c.inputs_used, c.model AS ai_model, m.views_1h, m.views_6h, "
@@ -131,7 +156,7 @@ def load_reels(db_path: str, db_mtime: float) -> pd.DataFrame:  # noqa: ARG001 -
         "m.latest_comments FROM posts p JOIN properties pr ON pr.id=p.property_id "
         "LEFT JOIN post_metrics m ON m.post_id=p.id "
         "LEFT JOIN current_classifications c ON c.post_id=p.id AND c.status='done' "
-        "WHERE p.is_reel=1 AND pr.active=1", c)
+        "WHERE pr.active=1", c)
     c.close()
     if df.empty:
         return df
@@ -141,18 +166,30 @@ def load_reels(db_path: str, db_mtime: float) -> pd.DataFrame:  # noqa: ARG001 -
     df["posted_local"] = df["posted_dt"].dt.tz_convert(tz)
     df["category_label"] = df["category"].map(nice_cat)
     df["hook_label"] = df["hook_style"].map(nice_hook)
-    s = settings()
-    if s.views_available:
-        df["metric"], df["metric_quality"] = df["views_24h"], df["quality_24h"]
-    else:
-        df["metric"], df["metric_quality"] = df["engagement_24h"], df["quality_engagement_24h"]
-    df["so_far"] = df["latest_views"] if s.views_available else df["latest_likes"].fillna(0) + df["latest_comments"].fillna(0)
+    df["format_label"] = [format_label(t, r) for t, r in zip(df["media_type"], df["is_reel"], strict=True)]
+    eng = df["latest_likes"].fillna(0) + df["latest_comments"].fillna(0)
+    df["eng_so_far"] = eng.where(df["latest_likes"].notna() | df["latest_comments"].notna())
     return df
 
 
 def reels() -> pd.DataFrame:
+    """Posts for the sidebar's switch, with `metric` (24h), `so_far` and `per_1k` set to the right measure."""
     p = settings().db_path
-    return load_reels(str(p), p.stat().st_mtime if p.exists() else 0.0)
+    df = load_reels(str(p), p.stat().st_mtime if p.exists() else 0.0)
+    if df.empty:
+        return df
+    k = kind()
+    if k == "Reels":
+        df = df[df["is_reel"] == 1]
+    elif k == "Feed posts":
+        df = df[df["is_reel"] == 0]
+    df = df.copy()
+    if by_views():
+        df["metric"], df["metric_quality"], df["so_far"] = df["views_24h"], df["quality_24h"], df["latest_views"]
+    else:
+        df["metric"], df["metric_quality"] = df["engagement_24h"], df["quality_engagement_24h"]
+        df["so_far"], df["per_1k"] = df["eng_so_far"], df["eng_per_1k"]
+    return df
 
 
 @dataclass
@@ -181,6 +218,12 @@ def sidebar_filters(df: pd.DataFrame) -> Filters:
     s = settings()
     today = datetime.now(s.tz).date()
     st.sidebar.header("Filters")
+    if st.session_state.get("f_kind") not in KINDS:
+        st.session_state["f_kind"] = KINDS[0]
+    st.sidebar.radio("Show", KINDS, index=KINDS.index(st.session_state["f_kind"]), key="_f_kind",
+                     on_change=lambda: st.session_state.update(f_kind=st.session_state["_f_kind"]),
+                     help="Reels are measured by views. Feed posts (photos, carousels) are measured by likes + "
+                          "comments, because Meta gives no view counts for them; so is the combined view.")
     rng = st.sidebar.date_input("Posted between", value=(today - timedelta(days=30), today), key="f_dates",
                                 help="Reels posted in this date range (default: last 30 days)")
     start, end = (rng if isinstance(rng, tuple) and len(rng) == 2 else (today - timedelta(days=30), today))
@@ -195,7 +238,8 @@ def sidebar_filters(df: pd.DataFrame) -> Filters:
 
 
 def metric_name(short: bool = False) -> str:
-    return ("24h " if not short else "") + settings().metric_label.lower()
+    measure = settings().metric_label.lower() if kind() == "Reels" else "likes + comments"
+    return ("24h " if not short else "") + measure
 
 
 def value_with_quality(v, q) -> str:
@@ -224,7 +268,7 @@ def _cropped(path: str, mtime: float, ratio: float):  # noqa: ARG001 - cache key
     img = Image.open(path).convert("RGB")
     w, h = img.size
     target_h = int(w / ratio)
-    if h > target_h:  # portrait reel covers: keep the top part, where hooks and text usually are
+    if h > target_h:  # portrait covers: keep the top part, where hooks and text usually are
         img = img.crop((0, 0, w, target_h))
     img.thumbnail((480, 480))
     return img

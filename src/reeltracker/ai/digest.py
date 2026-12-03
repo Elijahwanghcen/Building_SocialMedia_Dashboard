@@ -43,6 +43,23 @@ def build_stats(conn, settings, days: int = 7, now: datetime | None = None) -> s
                      f"{fmt_num(r['v'])} | {fmt_num(r['latest_views'])} | {r['promo_offer'] or '-'} | "
                      f"{(r['summary'] or '')[:120]}")
 
+    feed = conn.execute(
+        "SELECT pr.name, p.posted_at, p.media_type, m.latest_likes, m.latest_comments, c.category, c.summary, "
+        "c.promo_offer FROM posts p JOIN properties pr ON pr.id=p.property_id LEFT JOIN post_metrics m "
+        "ON m.post_id=p.id LEFT JOIN current_classifications c ON c.post_id=p.id AND c.status='done' "
+        "WHERE p.is_reel=0 AND p.posted_at>=? ORDER BY p.posted_at DESC", (iso(since),)).fetchall()
+    lines += ["", f"## Feed posts (photos, carousels) posted in the period ({len(feed)}); measured by likes + comments "
+              "(Meta gives no views for them)",
+              "property | posted (local) | format | category | likes + comments so far | offer | summary",
+              "---|---|---|---|---|---|---"]
+    for r in feed:
+        when = parse_ts(r["posted_at"]).astimezone(settings.tz).strftime("%a %b %d %I:%M %p")
+        eng = None if r["latest_likes"] is None and r["latest_comments"] is None else \
+            (r["latest_likes"] or 0) + (r["latest_comments"] or 0)
+        fmt = {"CAROUSEL_ALBUM": "carousel", "VIDEO": "video"}.get(r["media_type"] or "", "photo")
+        lines.append(f"{r['name']} | {when} | {fmt} | {r['category'] or 'unclassified'} | {fmt_num(eng)} | "
+                     f"{r['promo_offer'] or '-'} | {(r['summary'] or '')[:120]}")
+
     by_cat, by_hook = defaultdict(list), defaultdict(list)
     for r in reels:
         val = r["v"] if r["v"] is not None else None

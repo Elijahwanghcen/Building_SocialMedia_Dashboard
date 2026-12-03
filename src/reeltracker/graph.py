@@ -37,8 +37,14 @@ class GraphError(Exception):
 
     @property
     def kind(self) -> str:
-        """Map an error to a property status: not_found, not_business, rate_limited or error."""
+        """Map an error to a property status: not_found, not_business, rate_limited, app_blocked or error.
+
+        app_blocked = the whole Meta app or token is refused (e.g. code 200 / subcode 5258005 "API access blocked",
+        code 190 invalid token): nothing will work until someone fixes it in Meta, so polling stops at once.
+        """
         text = f"{self} {self.user_msg or ''}".lower()
+        if self.subcode == 5258005 or "api access blocked" in text or self.code == 190:
+            return "app_blocked"
         if self.code in RATE_LIMIT_CODES or "rate limit" in text or "request limit" in text:
             return "rate_limited"
         if "business" in text or "professional" in text or "creator" in text:
