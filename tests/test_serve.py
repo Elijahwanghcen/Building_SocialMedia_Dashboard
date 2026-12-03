@@ -1,0 +1,67 @@
+"""SPEC 12 item 10 (serve): starts and stops cleanly with the poller faked; one instance at a time."""
+import json
+import socket
+import time
+import urllib.request
+
+import pytest
+
+from reeltracker.serve import AlreadyRunning, FileLock, Server
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_serve_starts_dashboard_polls_and_stops_cleanly(settings, conn):
+    calls = []
+    port = free_port()
+    srv = Server(settings, interval=60, port=port, poll_fn=lambda: calls.append("poll"),
+                 classify_fn=lambda: calls.append("classify"), digest_fn=lambda: calls.append("digest"),
+                 log=lambda m: None)
+    srv.start()
+    try:
+        assert srv.wait_for_dashboard(timeout=60)
+        with urllib.request.urlopen(f"http://localhost:{port}/", timeout=5) as r:
+            assert r.status == 200
+        for _ in range(50):
+            if calls[:2] == ["poll", "classify"]:
+                break
+            time.sleep(0.1)
+        assert calls[:2] == ["poll", "classify"]
+        state = json.loads((settings.data_dir / "serve_state.json").read_text())
+        assert state["next_poll_at"]
+        assert (settings.data_dir / "serve.lock").exists()
+    finally:
+        srv.stop()
+    assert srv.dashboard.poll() is not None
+    assert not srv.thread.is_alive()
+    assert not (settings.data_dir / "serve.lock").exists()
+    assert json.loads((settings.data_dir / "serve_state.json").read_text())["next_poll_at"] is None
+
+
+def test_lock_blocks_second_instance_and_clears_stale(tmp_path):
+    lock = FileLock(tmp_path / "serve.lock")
+    lock.acquire()
+    other = FileLock(tmp_path / "serve.lock")
+    (tmp_path / "serve.lock").write_text("1")  # pid 1 is always alive
+    with pytest.raises(AlreadyRunning):
+        other.acquire()
+    (tmp_path / "serve.lock").write_text("99999999")  # dead pid: stale lock is replaced
+    other.acquire()
+    assert other.held
+    other.release()
+
+
+def test_failing_poll_does_not_stop_cycle(settings, conn):
+    seen = []
+
+    def boom():
+        raise RuntimeError("network down")
+
+    srv = Server(settings, poll_fn=boom, classify_fn=lambda: seen.append("classify"), digest_fn=lambda: None,
+                 start_dashboard=False, log=seen.append)
+    srv.cycle()
+    assert "classify" in seen and any("poll step failed" in str(m) for m in seen)
