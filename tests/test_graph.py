@@ -1,5 +1,6 @@
 """SPEC 12 item 1: URL/fields, pagination, field fallback, token redaction (+ usage headers)."""
 import json
+import re
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -100,4 +101,5 @@ def test_real_response_fixture_parses():
     reels = [m for m in res.media if is_reel(m)]
     assert len(reels) == 14 and all(m.get("view_count") is not None for m in reels)
     assert any(not m.get("media_url") for m in reels)  # downloads off for some reels: thumbnail fallback needed
-    assert "?" not in json.dumps(data) and "access_token" not in json.dumps(data)
+    text = json.dumps(data)
+    assert "access_token" not in text and not re.search(r"https?://[^\s\"]*\?", text)

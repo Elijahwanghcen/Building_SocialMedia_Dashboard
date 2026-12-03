@@ -174,7 +174,9 @@ def to_response(data: dict, usage: float = 0.0) -> GraphResponse:
     bd = data.get("business_discovery", {})
     media = bd.get("media", {}) or {}
     items = media.get("data", []) or []
-    cursor = (media.get("paging", {}) or {}).get("cursors", {}).get("after") if media.get("paging", {}).get("next") else None
+    paging = media.get("paging") or {}
+    # Business Discovery returns paging.cursors.after without a `next` link; an empty page means we're done.
+    cursor = (paging.get("cursors") or {}).get("after") if items else None
     account = {k: bd.get(k) for k in ("id", "username", "name", "followers_count", "media_count")}
     return GraphResponse(account=account, media=items, next_cursor=cursor, usage_pct=usage, raw=data)
 
