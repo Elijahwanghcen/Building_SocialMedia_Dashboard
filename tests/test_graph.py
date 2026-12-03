@@ -86,3 +86,18 @@ def test_fixture_source_not_business_error():
     with pytest.raises(GraphError) as ei:
         src.business_discovery("personalacct")
     assert ei.value.kind == "not_business"
+
+
+def test_real_response_fixture_parses():
+    """Sanitized real Business Discovery response (tokens and signed-URL query strings stripped)."""
+    from reeltracker.graph import to_response
+    from reeltracker.poller import is_reel
+
+    data = json.loads((FIXTURES / "graph" / "real" / "livemoontower.json").read_text())
+    res = to_response(data)
+    assert res.account["username"] == "livemoontower" and res.account["followers_count"]
+    assert res.next_cursor
+    reels = [m for m in res.media if is_reel(m)]
+    assert len(reels) == 14 and all(m.get("view_count") is not None for m in reels)
+    assert any(not m.get("media_url") for m in reels)  # downloads off for some reels: thumbnail fallback needed
+    assert "?" not in json.dumps(data) and "access_token" not in json.dumps(data)
