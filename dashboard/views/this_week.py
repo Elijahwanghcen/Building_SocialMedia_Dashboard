@@ -9,10 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from common import (  # noqa: E402
+    COUNTING,
     OURS_BG,
     card_image,
     conn,
     empty_notice,
+    kind,
     local_label,
     metric_name,
     page_header,
@@ -54,23 +56,25 @@ if not empty_notice(c):
         return float(v.median()) if len(v) else None
 
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric(f"{w['Many']} posted by comps (7 days)", f"{len(this_wk):,}", delta=f"{len(this_wk) - len(last_wk):+d} vs prior week")
+    wk7 = " (7 days)" if w["measure"] == "views" else ""  # likes + comments labels are long: say "7 days" in help
+    k1.metric("Posts by comps (7 days)", f"{len(this_wk):,}", delta=f"{len(this_wk) - len(last_wk):+d} vs prior week")
     m_now, m_prev = med(this_wk, "metric"), med(last_wk, "metric")
     if m_now is not None:
         delta = f"{(m_now - m_prev) / m_prev:+.0%} vs prior week" if m_prev else None
-        k2.metric(f"Median {metric_name()} (7 days)", fmt_num(m_now), delta=delta,
-                  help=f"{w['measure'].capitalize()} each {w['one']} had 24 hours after posting, from hourly "
-                       "snapshots (interpolated).")
+        k2.metric(f"Median {metric_name()}{wk7}", fmt_num(m_now), delta=delta,
+                  help=f"{w['measure'].capitalize()} each {w['one']} posted in the last 7 days had 24 hours after "
+                       "posting, from hourly snapshots (interpolated).")
     else:
         so_far = med(this_wk, "so_far")
-        k2.metric(f"Median {metric_name()} (7 days)", "–",
+        k2.metric(f"Median {metric_name()}{wk7}", "–",
                   help=f"Needs a snapshot near each {w['one']}'s 24-hour mark; fills in as `serve` keeps polling.")
         k2.caption(f"Not enough hourly snapshots yet · median {w['so_far']}: **{fmt_num(so_far)}**")
     top = this_wk.sort_values("so_far", ascending=False).head(1)
     if len(top):
         t = top.iloc[0]
-        k3.metric(f"Top {w['one']} (7 days, {w['so_far']})", fmt_num(t["so_far"]))
-        k3.markdown(f"<div class='rt-kpi-note'>{t['property']} · <a href='{t['permalink']}' target='_blank'>"
+        k3.metric(f"Top {w['one']} (7 days, {w['so_far']})" if wk7 else f"Top {w['one']} (7 days)",
+                  fmt_num(t["so_far"]))
+        k3.markdown(f"<div class='rt-kpi-note'>{'' if wk7 else w['so_far'] + ' · '}{t['property']} · <a href='{t['permalink']}' target='_blank'>"
                     "open on Instagram ↗</a></div>", unsafe_allow_html=True)
     else:
         k3.metric(f"Top {w['one']} (7 days)", "–")
@@ -79,7 +83,7 @@ if not empty_notice(c):
         prev_counts = last_wk.groupby("property").size()
         name = counts.index[0]
         k4.metric("Most active property (7 days)", name)
-        k4.markdown(f"<div class='rt-kpi-note'>{counts.iloc[0]} {w['many']} this week "
+        k4.markdown(f"<div class='rt-kpi-note'>{counts.iloc[0]} posts this week "
                     f"({counts.iloc[0] - int(prev_counts.get(name, 0)):+d} vs prior week)</div>",
                     unsafe_allow_html=True)
     else:
@@ -103,7 +107,7 @@ if not empty_notice(c):
     # oldest post collected per account: weeks before it were never fetched, so they show "–" instead of 0
     oldest = dict(c.execute("SELECT pr.name, MIN(p.posted_at) FROM posts p JOIN properties pr ON pr.id=p.property_id "
                             "GROUP BY pr.id").fetchall())
-    st.caption(f"{w['One']} counts for the week of **{wk_label(wk)}** and the week before; 4-week average is the 4 weeks "
+    st.caption(f"Post counts ({COUNTING[kind()]}) for the week of **{wk_label(wk)}** and the week before; 4-week average is the 4 weeks "
                f"ending with the selected week. {metric_name().capitalize()} medians are for {w['many']} posted in the "
                f"sidebar date range ({f.start:%b %-d} – {f.end:%b %-d}). “–” in a week column means that account's "
                f"history has not been collected back that far yet. ≈ marks {w['many']} whose 24h value came from a single "
@@ -124,18 +128,18 @@ if not empty_notice(c):
         this_n, prev_n, four_n = count(wk), count(prev_wk), count(wk - timedelta(weeks=3), 4)
         rows.append({
             "Property": prop, "Group": grp,
-            f"{w['Many']} this week": this_n,
+            "Posts this week": this_n,
             "Week before": prev_n,
             "Change": this_n - prev_n if this_n is not None and prev_n is not None else None,
-            f"{w['Many']} / week (4-wk avg)": round(four_n / 4, 2) if four_n is not None else None,
+            "Posts / week (4-wk avg)": round(four_n / 4, 2) if four_n is not None else None,
             f"Median {metric_name()}": med(r, "metric"),
             f"Median {w['so_far']}": med(r, "so_far"),
             w["per1k"]: med(r, "per_1k"),
             "Top category": cats.mode().iloc[0] if len(cats) else "–",
             "Last posted": local_label(g["posted_dt"].max(), s.tz),
-            f"{w['Many']} in range": len(r),
+            "Posts in range": len(r),
         })
-    lb = pd.DataFrame(rows).sort_values([f"{w['Many']} this week", f"{w['Many']} / week (4-wk avg)",
+    lb = pd.DataFrame(rows).sort_values(["Posts this week", "Posts / week (4-wk avg)",
                                          f"Median {w['so_far']}"],
                                         ascending=False, na_position="last")
 
@@ -147,10 +151,10 @@ if not empty_notice(c):
 
     for col in (f"Median {metric_name()}", f"Median {w['so_far']}", w["per1k"]):
         lb[col] = lb[col].map(fmt_num)  # text so blanks show as "–" (Streamlit ignores Styler number formats)
-    for col in (f"{w['Many']} this week", "Week before"):
+    for col in ("Posts this week", "Week before"):
         lb[col] = lb[col].map(as_text)
     lb["Change"] = lb["Change"].map(lambda v: as_text(v, "{:+.0f}") if v else as_text(v))
-    avg_col = f"{w['Many']} / week (4-wk avg)"
+    avg_col = "Posts / week (4-wk avg)"
     lb[avg_col] = lb[avg_col].map(lambda v: as_text(v, "{:.2f}"))
     st.dataframe(lb.style.apply(hl, axis=1), hide_index=True, use_container_width=True,
                  height=min(38 + 35 * len(lb), 560))

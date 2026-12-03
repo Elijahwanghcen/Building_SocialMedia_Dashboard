@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from reeltracker.db import iso, utcnow
+from reeltracker.db import iso, parse_ts, utcnow
 
 DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard" / "app.py"
 CLASSIFY_PER_CYCLE = 20
@@ -89,6 +89,7 @@ class Server:
         self.thread: threading.Thread | None = None
         self.dashboard: subprocess.Popen | None = None
         self.cycles = 0
+        self.resume_at: datetime | None = None
         self.current_interval = interval
 
     # -- default work ----------------------------------------------------------------------------------------
@@ -151,7 +152,22 @@ class Server:
             except Exception:  # noqa: BLE001
                 self.log(f"digest step failed:\n{traceback.format_exc(limit=3)}")
 
+    def _resume_at(self) -> datetime | None:
+        """When the last serve's schedule says the next poll is due, if that is still in the future.
+
+        A restart then waits for it instead of polling again right away (the posts were just collected)."""
+        try:
+            state = json.loads((self.s.data_dir / "serve_state.json").read_text())
+            due = parse_ts(state["last_poll_at"]) + timedelta(minutes=int(state["interval_minutes"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return due if due > utcnow() else None
+
     def _loop(self) -> None:
+        if self.resume_at and not self.stop_event.is_set():
+            self.log(f"last poll was recent: next poll at {self.resume_at.astimezone(self.s.tz):%I:%M %p %Z} "
+                     "(restarting does not poll again early)")
+            self.stop_event.wait(max(0.0, (self.resume_at - utcnow()).total_seconds()))
         while not self.stop_event.is_set():
             self.cycle()
             nxt = utcnow() + timedelta(minutes=self.current_interval)
@@ -162,7 +178,8 @@ class Server:
     # -- lifecycle -------------------------------------------------------------------------------------------
     def start(self) -> None:
         self.lock.acquire()
-        self._write_state(next_poll_at=iso(utcnow()), started_at=iso(utcnow()), port=self.port)
+        self.resume_at = self._resume_at()
+        self._write_state(next_poll_at=iso(self.resume_at or utcnow()), started_at=iso(utcnow()), port=self.port)
         if self.start_dashboard:
             env = dict(os.environ, REELTRACKER_HOME=str(self.s.root), PYTHONUNBUFFERED="1")
             cmd = [sys.executable, "-m", "streamlit", "run", str(DASHBOARD), "--server.port", str(self.port),

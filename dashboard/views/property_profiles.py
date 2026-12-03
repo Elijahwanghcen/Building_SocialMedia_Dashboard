@@ -9,10 +9,12 @@ import pandas as pd  # noqa: E402
 import plotly.express as px  # noqa: E402
 import streamlit as st  # noqa: E402
 from common import (  # noqa: E402
+    COUNTING,
     PALETTE,
     card_image,
     conn,
     empty_notice,
+    kind,
     local_label,
     metric_name,
     page_header,
@@ -57,7 +59,7 @@ if not empty_notice(c):
     def note(col, text):
         col.markdown(f"<div class='rt-kpi-note'>{text}</div>", unsafe_allow_html=True)
 
-    m1.metric(f"{w['Many']} per week (4 weeks)", f"{my_rate:.2f}")
+    m1.metric("Posts per week (4 weeks)", f"{my_rate:.2f}")
     note(m1, f"comp median {per_prop_rate.median():.2f}")
     m2.metric(f"Median {w['so_far']} (date range)", fmt_num(my_med))
     note(m2, f"comp median {fmt_num(so_far_med.median())}")
@@ -77,14 +79,14 @@ if not empty_notice(c):
             wk = twelve.groupby("week").size().reindex(
                 pd.period_range(end=pd.Timestamp(now).tz_localize(None), periods=12, freq="W-SUN").start_time,
                 fill_value=0).reset_index()
-            wk.columns = ["Week of", w["Many"]]
-            fig = px.bar(wk, x="Week of", y=w["Many"], color_discrete_sequence=[PALETTE[0]])
+            wk.columns = ["Week of", "Posts"]
+            fig = px.bar(wk, x="Week of", y="Posts", color_discrete_sequence=[PALETTE[0]])
             fig.add_hline(y=per_prop_rate.median(), line_dash="dot", line_color=PALETTE[5],
                           annotation_text=f"comp median {per_prop_rate.median():.2f}/week",
                           annotation_position="top left", annotation_bgcolor="rgba(255,255,255,0.85)")
-            fig.update_layout(height=320, title=f"Posting cadence ({w['many']} per week, last 12 weeks)",
+            fig.update_layout(height=320, title=f"Posting cadence (posts per week: {COUNTING[kind()]}, last 12 weeks)",
                               margin=dict(l=10, r=10, t=40, b=10), xaxis_title="Week of",
-                              yaxis_title=f"{w['Many']} posted")
+                              yaxis_title="Posts")
             st.plotly_chart(fig, use_container_width=True)
     with b:
         mix = me[me["category"].notna()].groupby("category_label").size().reset_index(name=w["Many"])

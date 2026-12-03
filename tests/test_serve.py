@@ -65,3 +65,25 @@ def test_failing_poll_does_not_stop_cycle(settings, conn):
                  start_dashboard=False, log=seen.append)
     srv.cycle()
     assert "classify" in seen and any("poll step failed" in str(m) for m in seen)
+
+
+def test_restart_waits_for_the_scheduled_poll(settings, conn):
+    """A restart soon after a poll does not poll again early: it waits until the scheduled time."""
+    from datetime import timedelta
+
+    from reeltracker.db import iso, utcnow
+
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.data_dir / "serve_state.json").write_text(json.dumps(
+        {"last_poll_at": iso(utcnow() - timedelta(minutes=10)), "interval_minutes": 120}))
+    calls, logs = [], []
+    srv = Server(settings, interval=60, port=free_port(), poll_fn=lambda: calls.append("poll"),
+                 classify_fn=lambda: None, digest_fn=lambda: None, log=logs.append, start_dashboard=False)
+    srv.start()
+    try:
+        time.sleep(0.5)
+        assert calls == [] and any("restarting does not poll again early" in m for m in logs)
+        state = json.loads((settings.data_dir / "serve_state.json").read_text())
+        assert state["next_poll_at"] > iso(utcnow() + timedelta(minutes=100))
+    finally:
+        srv.stop()

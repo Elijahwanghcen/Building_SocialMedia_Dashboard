@@ -32,7 +32,9 @@ def test_feed_post_gets_snapshots_metrics_and_latest_counts(conn, settings):
     assert conn.execute("SELECT COUNT(*) FROM snapshots WHERE post_id=?", (post["id"],)).fetchone()[0] == 2
     m = conn.execute("SELECT * FROM post_metrics WHERE post_id=?", (post["id"],)).fetchone()
     assert m["engagement_24h"] is not None and m["views_24h"] is None
-    assert m["latest_likes"] == post["latest_like_count"]
+    last = conn.execute("SELECT like_count FROM snapshots WHERE post_id=? ORDER BY captured_at DESC LIMIT 1",
+                        (post["id"],)).fetchone()[0]
+    assert m["latest_likes"] == last  # newest snapshot wins over the counts stored at first collection
 
 
 def test_old_posts_get_latest_counts_without_snapshots(conn, settings):
@@ -44,16 +46,19 @@ def test_old_posts_get_latest_counts_without_snapshots(conn, settings):
     assert m["latest_views"] is not None and m["latest_likes"] is not None
 
 
-def test_legacy_feed_post_is_requeued_for_media_when_recent(conn, settings):
-    """Feed posts saved before feed tracking (media_status NULL) get thumbnail + classification when seen again."""
+def test_already_collected_posts_are_not_reprocessed_or_updated(conn, settings):
+    """Posts we already have are not re-downloaded, re-queued for AI, or given fresh counts on later polls."""
     _poll(conn, settings, 1, T1)
-    conn.execute("UPDATE posts SET media_status=NULL WHERE ig_media_id=?", (IMAGE_ID,))
+    conn.execute("UPDATE posts SET media_status=NULL WHERE ig_media_id=?", (IMAGE_ID,))  # saved before feed tracking
     conn.commit()
+    old = conn.execute("SELECT id, latest_like_count, counts_at FROM posts WHERE ig_media_id='900000000000000005'"
+                       ).fetchone()
     seen = []
     _poll(conn, settings, 2, T2, media_fn=lambda c, items: seen.extend(i["id"] for _, i in items))
-    assert seen == [IMAGE_ID]
-    status = conn.execute("SELECT media_status FROM posts WHERE ig_media_id=?", (IMAGE_ID,)).fetchone()[0]
-    assert status == "pending"
+    assert IMAGE_ID not in seen
+    assert conn.execute("SELECT media_status FROM posts WHERE ig_media_id=?", (IMAGE_ID,)).fetchone()[0] is None
+    after = conn.execute("SELECT latest_like_count, counts_at FROM posts WHERE id=?", (old["id"],)).fetchone()
+    assert tuple(after) == (old["latest_like_count"], old["counts_at"])
 
 
 def test_image_post_saves_shrunk_thumbnail(conn, settings, tmp_path):

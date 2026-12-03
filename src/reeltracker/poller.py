@@ -66,11 +66,10 @@ def _upsert_post(conn: sqlite3.Connection, prop_id: int, item: dict, now: dateti
     row = conn.execute("SELECT id FROM posts WHERE ig_media_id=?", (item["id"],)).fetchone()
     reel = 1 if is_reel(item) else 0
     if row:
-        conn.execute("UPDATE posts SET caption=?, thumbnail_url=COALESCE(?, thumbnail_url), last_seen_at=?, "
-                     "permalink=COALESCE(?, permalink), latest_view_count=?, latest_like_count=?, "
-                     "latest_comments_count=?, counts_at=? WHERE id=?",
-                     (item.get("caption"), item.get("thumbnail_url"), iso(now), item.get("permalink"),
-                      item.get("view_count"), item.get("like_count"), item.get("comments_count"), iso(now), row["id"]))
+        # Already collected: only note that we saw it. Its counts are not refreshed (only the snapshots
+        # taken during a post's first 8 days update its numbers, for the 24h metric).
+        conn.execute("UPDATE posts SET last_seen_at=?, permalink=COALESCE(?, permalink) WHERE id=?",
+                     (iso(now), item.get("permalink"), row["id"]))
         return row["id"], False
     cur = conn.execute(
         "INSERT INTO posts(ig_media_id, property_id, shortcode, permalink, media_type, media_product_type, is_reel, "
@@ -82,20 +81,6 @@ def _upsert_post(conn: sqlite3.Connection, prop_id: int, item: dict, now: dateti
          item.get("thumbnail_url"), 1 if item.get("media_url") else 0, "pending", iso(now),
          item.get("view_count"), item.get("like_count"), item.get("comments_count"), iso(now)))
     return cur.lastrowid, True
-
-
-MEDIA_REQUEUE_DAYS = 30  # feed posts saved before feed tracking get a thumbnail + classification if this recent
-
-
-def needs_media(conn: sqlite3.Connection, post_id: int, item: dict, now: datetime) -> bool:
-    """True for a post saved before feed tracking (media_status NULL) that is recent enough to process now."""
-    row = conn.execute("SELECT media_status FROM posts WHERE id=?", (post_id,)).fetchone()
-    if row is None or row[0] is not None:
-        return False
-    if now - parse_ts(item["timestamp"]) > timedelta(days=MEDIA_REQUEUE_DAYS):
-        return False
-    conn.execute("UPDATE posts SET media_status='pending' WHERE id=?", (post_id,))
-    return True
 
 
 def _account_snapshot(conn, prop_id: int, account: dict, now: datetime) -> None:
@@ -144,7 +129,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
     rows: list[HandleRow] = []
     errors: list[dict] = []
     new_reels: list[int] = []
-    new_media: list[tuple[int, dict]] = []  # new posts of any format (and recent legacy feed posts) for the media step
+    new_media: list[tuple[int, dict]] = []  # new posts of any format, for the media step
     touched: set[int] = set()
     total_snaps = 0
     paused = False
@@ -184,9 +169,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                     post_id, new = _upsert_post(conn, p["id"], item, now)
                     posted = parse_ts(item["timestamp"])
                     oldest = posted if oldest is None or posted < oldest else oldest
-                    touched.add(post_id)
                     reel = is_reel(item)
                     if new:
+                        touched.add(post_id)
                         new_media.append((post_id, item))
                         if reel:
                             row.new += 1
@@ -195,8 +180,6 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                                 notify_fn(p, item)
                         else:
                             row.new_feed += 1
-                    elif needs_media(conn, post_id, item, now):
-                        new_media.append((post_id, item))
                     if reel:
                         row.this_poll += 1
                     age_h = (now - posted).total_seconds() / 3600
@@ -205,6 +188,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                                      "comments_count) VALUES (?,?,?,?,?,?)",
                                      (post_id, iso(now), round(age_h, 3), item.get("view_count"), item.get("like_count"),
                                       item.get("comments_count")))
+                        touched.add(post_id)
                         row.snapshots += 1
                 conn.commit()
                 if res.usage_pct > pause_pct or source.max_usage_pct > pause_pct:

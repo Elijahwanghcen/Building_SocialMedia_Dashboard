@@ -53,7 +53,7 @@ def test_gallery_detail_panel_and_this_week_tiles(conn, settings, monkeypatch):
     at.session_state["f_dates"] = (datetime(2026, 11, 1).date(), datetime(2026, 12, 31).date())
     at.run()
     assert not at.exception
-    assert [m.label for m in at.metric][:4] == ["Reels posted by comps (7 days)", "Median 24h views (7 days)",
+    assert [m.label for m in at.metric][:4] == ["Posts by comps (7 days)", "Median 24h views (7 days)",
                                                  "Top reel (7 days, views so far)", "Most active property (7 days)"]
     g = AppTest.from_file(str(DASH / "views" / "reel_gallery.py"), default_timeout=60)
     g.session_state["f_dates"] = (datetime(2026, 11, 1).date(), datetime(2026, 12, 31).date())
@@ -106,8 +106,8 @@ def test_leaderboard_week_slider_flips_weeks(conn, settings, monkeypatch):
     slider.set_value(fixture_week).run()
     assert not at.exception
     lb = at.dataframe[0].value
-    assert {"Reels this week", "Week before", "Change", "Reels / week (4-wk avg)"} <= set(lb.columns)
-    counts = lb.loc[lb["Reels this week"] != "–", "Reels this week"].astype(int)
+    assert {"Posts this week", "Week before", "Change", "Posts / week (4-wk avg)"} <= set(lb.columns)
+    counts = lb.loc[lb["Posts this week"] != "–", "Posts this week"].astype(int)
     assert counts.sum() > 0
     at.select_slider(key="lb_week").set_value(datetime(2026, 11, 23).date()).run()
     assert not at.exception
@@ -136,4 +136,5 @@ def test_switch_changes_leaderboard_measure(conn, settings, monkeypatch):
     assert not at.exception
     cols = set(at.dataframe[0].value.columns)
     assert {"Posts this week", "Median likes + comments so far", "Median 24h likes + comments"} <= cols
-    assert at.metric[0].label == "Posts posted by comps (7 days)"
+    assert at.metric[0].label == "Posts by comps (7 days)"
+    assert any("photos and carousels only" in c.value for c in at.caption)

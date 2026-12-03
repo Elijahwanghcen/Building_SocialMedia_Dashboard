@@ -120,6 +120,7 @@ def empty_notice(c) -> bool:
 
 
 KINDS = ["Reels", "Feed posts", "Reels + feed posts"]
+COUNTING = {"Reels": "reels only", "Feed posts": "photos and carousels only", "Reels + feed posts": "reels, photos and carousels"}
 
 
 def kind() -> str:

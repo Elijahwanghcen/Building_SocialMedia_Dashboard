@@ -1,5 +1,5 @@
--- Feed posts (photos, carousels) are tracked like reels. Every fetch stores the post's current counts,
--- so posts older than the snapshot window still show likes/comments "so far".
+-- Feed posts (photos, carousels) are tracked like reels. A post's counts are stored when it is first
+-- collected (not refreshed later), so posts older than the snapshot window still show numbers.
 ALTER TABLE posts ADD COLUMN latest_view_count INTEGER;
 ALTER TABLE posts ADD COLUMN latest_like_count INTEGER;
 ALTER TABLE posts ADD COLUMN latest_comments_count INTEGER;

@@ -90,8 +90,8 @@ def recompute(conn: sqlite3.Connection, post_ids: list[int] | None = None, setti
         last = snaps[-1] if snaps else None
 
         def latest(post_col, snap_col, last=last, p=p):
-            """Counts from the most recent fetch (stored on the post), else the last snapshot."""
-            return p[post_col] if p[post_col] is not None else (last[snap_col] if last else None)
+            """Newest snapshot, else the counts stored when the post was first collected."""
+            return last[snap_col] if last and last[snap_col] is not None else p[post_col]
 
         cols = ["views_1h", "views_6h", "views_24h", "views_72h", "views_7d", "quality_1h", "quality_6h",
                 "quality_24h", "quality_72h", "quality_7d", "likes_24h", "comments_24h", "engagement_24h",

@@ -15,7 +15,7 @@ from datetime import datetime
 
 from reeltracker.db import iso, parse_ts, utcnow
 from reeltracker.graph import GraphError
-from reeltracker.poller import _upsert_post, is_reel, needs_media
+from reeltracker.poller import _upsert_post, is_reel
 
 HISTORY_DAYS = 90
 RECENT_HOURS = 192  # 8 days, same as the snapshot window
@@ -118,15 +118,13 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                     posted = parse_ts(item["timestamp"])
                     if oldest is None or posted < parse_ts(oldest):
                         oldest = iso(posted)
-                    touched.add(post_id)
                     if new:
+                        touched.add(post_id)
                         conn.execute("UPDATE posts SET first_seen_late=1 WHERE id=?", (post_id,))
                         if is_reel(item):
                             res.new_posts += 1
                         else:
                             res.new_feed += 1
-                        new_media.append((post_id, item))
-                    elif needs_media(conn, post_id, item, now):
                         new_media.append((post_id, item))
                     age_h = (now - posted).total_seconds() / 3600
                     if 0 <= age_h < RECENT_HOURS:
@@ -134,6 +132,7 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                                      "comments_count) VALUES (?,?,?,?,?,?)",
                                      (post_id, iso(now), round(age_h, 3), item.get("view_count"),
                                       item.get("like_count"), item.get("comments_count")))
+                        touched.add(post_id)
                         res.snapshots += 1
                 cursor = page.next_cursor
                 age_h = (now - parse_ts(oldest)).total_seconds() / 3600 if oldest else 0

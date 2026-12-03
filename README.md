@@ -1,10 +1,11 @@
 # Reel Tracker
 
-A local app that tracks the Instagram Reels your competitor properties post, using Meta's
-official Instagram Graph API (Business Discovery). It logs every new reel, snapshots its views
-every hour, works out **views at 24 hours** (and at 1h, 6h, 72h and 7 days), measures how
-often each property posts, has Claude classify what each reel is about, and shows it all in a
-local dashboard built for comp analysis.
+A local app that tracks the Instagram Reels **and feed posts** (photos, carousels) your
+competitor properties post, using Meta's official Instagram Graph API (Business Discovery). It
+logs every new post, snapshots its numbers every hour for its first 8 days, works out **views at
+24 hours** for reels (and at 1h, 6h, 72h and 7 days) and **likes + comments at 24 hours** for
+feed posts, measures how often each property posts, has Claude classify what each post is about,
+and shows it all in a local dashboard built for comp analysis.
 
 All AI work runs through the local `claude` CLI (Claude Code in print mode) on your Claude
 subscription. There is no Anthropic API key and no Anthropic SDK in this project.
@@ -66,25 +67,33 @@ git-ignored because it's your private comp set.)
 .venv\Scripts\reeltracker serve      # Windows
 ```
 
-`serve` polls right away and then every hour, downloads frames for new reels, classifies up to
-20 new reels after each poll through the `claude` CLI, writes a digest every Monday, and serves
+`serve` polls right away and then every hour, downloads frames for new reels and the image of
+new photo/carousel posts, classifies up to 20 new posts after each poll through the `claude` CLI, writes a digest every Monday, and serves
 the dashboard at http://localhost:8501 (your browser opens to it). Leave the terminal open;
 **Ctrl+C** stops everything cleanly. A lock file in `data/` stops two pollers running at once.
 
 Options: `--interval 60` (minutes between polls), `--port 8501`, `--no-browser`.
 
+Restarting `serve` soon after a poll does **not** poll again early: it waits for the poll that was
+already scheduled (the log says "restarting does not poll again early"), so restarts don't spend
+Meta calls on posts that were just collected.
+
 ### Dashboard pages
 
 | Page | What it answers |
 |---|---|
-| **This Week** | KPI tiles (comp reels posted, median 24h views, top reel, most active property, each vs last week), the comp leaderboard with your own rows highlighted (a **Week** slider flips the "Reels this week / Week before / Change / 4-wk avg" columns to any of the last 52 weeks; "–" means that account's history isn't collected back that far yet), and reels that are new since your last visit |
-| **Reel Gallery** | Every reel as a card (thumbnail, property, time, category, AI summary, 24h views, likes/comments), sortable; open one for its view curve and full classification |
-| **What's Working** | Median views by category and by hook style, a best day × hour heatmap, people vs no people, and a **Specials & Offers** table of every promo comps advertised |
-| **Property Profiles** | One property's posting cadence, category mix, followers trend, top 5 reels and how it compares with the comp median |
+| **This Week** | KPI tiles (comp posts, median 24h views or likes + comments, top post, most active property, each vs last week), the comp leaderboard with your own rows highlighted (a **Week** slider flips the "Posts this week / Week before / Change / 4-wk avg" columns to any of the last 52 weeks; "–" means that account's history isn't collected back that far yet), and posts that are new since your last visit |
+| **Gallery** | Every post as a card (thumbnail, format, property, time, category, AI summary, 24h number, likes/comments), sortable; open one for its curve and full classification |
+| **What's Working** | Median 24h number by category and by hook style (and by format — photo vs carousel vs reel — when feed posts are shown), a best day × hour heatmap, people vs no people, and a **Specials & Offers** table of every promo comps advertised |
+| **Property Profiles** | One property's posting cadence, category mix, followers trend, top 5 posts and how it compares with the comp median |
 | **Digests** | The AI digests, newest first, with a **Generate now** button |
-| **Data & Export** | CSV/Excel downloads (reels, snapshots, leaderboard) and polling health: recent runs, API calls, Meta usage, accounts the API can't see and why |
+| **Data & Export** | CSV/Excel downloads (reels, feed posts, snapshots, leaderboard) and polling health: recent runs, API calls, Meta usage, accounts the API can't see and why |
 
-Sidebar filters on every page: date range (default last 30 days), properties, groups, categories.
+Sidebar on every page: **Show** = Reels / Feed posts / Reels + feed posts (stays set as you move
+between pages), then date range (default last 30 days), properties, groups, categories. Counts
+are always labelled "Posts"; the caption says what is counted (e.g. "reels only"). Reels are
+measured by **views**; feed posts and the combined view by **likes + comments**, because Meta
+returns no view count for photos and carousels.
 
 ---
 
@@ -102,7 +111,7 @@ Run as `python -m reeltracker <command>` or `.venv/bin/reeltracker <command>`.
 | `classify --pending [--limit N] [--model M]` | Classify new/failed reels that have media ready, newest first, through the `claude` CLI |
 | `classify --post <ig_media_id>` | Re-run classification for one reel |
 | `metrics` | Recompute every reel's metrics and print the leaderboard |
-| `report [--out reports/]` | Write `leaderboard.csv`, `reels.csv`, `frequency.csv`; print the leaderboard and the latest classified reels with category and summary |
+| `report [--out reports/]` | Write `leaderboard.csv`, `reels.csv`, `posts.csv` (feed posts), `frequency.csv`; print the leaderboard and the latest classified reels with category and summary |
 | `digest --days N` | Build stats tables for the last N days, have Claude write a digest, save `reports/digest_YYYY-MM-DD.md` and print its path |
 | `token info` / `token refresh` | Show token expiry and scopes / exchange for a fresh long-lived token and update `.env` in place (old file kept as `.env.bak`) |
 | `demo` | Run the whole pipeline on bundled fixtures with a fake Claude: no credentials or network needed |
@@ -112,9 +121,18 @@ Run as `python -m reeltracker <command>` or `.venv/bin/reeltracker <command>`.
 
 ## How the numbers are computed
 
-**Snapshots.** Every poll records views, likes and comments for every reel younger than 8 days
-(`snapshot_max_age_hours: 192`). Reels older than that when first seen are logged but not
-snapshotted.
+**Snapshots.** Every poll records views, likes and comments for every post (reel or feed post)
+younger than 8 days (`snapshot_max_age_hours: 192`). Posts older than that when first seen are
+logged with the counts they had at that moment, but not snapshotted. Once a post is collected
+its numbers are never refreshed outside those first 8 days, its image is not downloaded again,
+and it is classified at most once (feed posts saved before feed tracking began, Dec 3 2026, are
+not classified at all).
+
+**Feed posts.** Photos and carousels come back in the same Business Discovery call as reels, so
+tracking them costs no extra Meta calls. Meta gives no `view_count` for them, so their main
+number is **likes + comments at 24 hours** (same interpolation as below) and "likes + comments so
+far". A carousel is classified from its first image only. Accounts that hide like counts show
+comments only.
 
 **Views at 24 hours.** For each reel we look for the snapshot just before and the snapshot just
 after `posted_at + 24h` and interpolate linearly between them (quality `interpolated`). If only
@@ -205,6 +223,10 @@ For unattended AI calls from a scheduler, create a token with `claude setup-toke
   accounts. Personal accounts, misspelled handles and renamed accounts all show here with the
   API's reason (Data & Export page, `doctor`, and the poll table). Fix the handle in
   `config/properties.yaml`; `not_found` handles are skipped on later polls until then.
+- **"API access blocked." (code 200, subcode 5258005).** Meta has blocked the whole app (even the
+  token check fails). Polling stops after the first refused call and leaves every handle's status
+  alone. ACTION NEEDED: check the app's alerts at developers.facebook.com; once it is lifted,
+  `doctor` passes again and the next poll resumes normally.
 - **Polls slowing down.** Meta's usage headers above 50% double the poll interval (up to 4h);
   above 80% the rest of that poll is skipped. The interval returns to normal below 25%.
 
@@ -295,3 +317,8 @@ Choices made during the build, recorded so you can revisit them.
   goes over stdin. Models: `haiku` for classification, `sonnet` for digests.
 - **Dashboard.** Streamlit with `st.navigation` (6 pages), Okabe-Ito colorblind-safe colors,
   "Ours" rows highlighted, numbers like `12.3K`, local times like "Tue 3:15 PM".
+- **Feed posts (added Dec 3 2026).** Tracked alongside reels at no extra Meta cost (same call).
+  Measured by likes + comments, since Meta returns no views for them. Already-collected posts are
+  never re-processed: no count refresh after the 8-day snapshot window, no second image download,
+  no second AI call, and the ~1,560 feed posts saved before this change are not classified. The
+  dashboard's **Show** switch defaults to Reels so the views-based numbers stay the headline.
