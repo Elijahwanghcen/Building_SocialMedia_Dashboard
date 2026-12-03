@@ -235,8 +235,11 @@ def run_poll(settings, fixtures: str | None = None, now: datetime | None = None)
     conn = open_db(settings)
     try:
         if fixtures:
+            from reeltracker.media import mark_no_media
+
             source = FixtureSource(fixtures)
-            return poll_once(conn, source, comp, now=now, mode="fixtures", metrics_settings=settings)
+            return poll_once(conn, source, comp, now=now, mode="fixtures", media_fn=mark_no_media,
+                             metrics_settings=settings)
         from reeltracker.media import media_processor
 
         source = GraphClient(settings, page_size=int(comp["polling"]["page_size"]))

@@ -92,12 +92,30 @@ def process_reel(conn: sqlite3.Connection, post_id: int, item: dict, media_root:
     return status
 
 
-def media_processor(settings, fetch: Callable[[str, Path], None] = http_fetch) -> Callable:
+VIDEO_MAX_AGE_DAYS = 30  # older reels found on an account's first poll get the thumbnail only
+
+
+def media_processor(settings, fetch: Callable[[str, Path], None] = http_fetch,
+                    video_max_age_days: int = VIDEO_MAX_AGE_DAYS) -> Callable:
     """Poller hook: process every new reel right away (signed media URLs expire)."""
+    from datetime import timedelta
+
+    from reeltracker.db import parse_ts, utcnow
 
     def run(conn, items: list[tuple[int, dict]]) -> None:
+        cutoff = utcnow() - timedelta(days=video_max_age_days)
         for post_id, item in items:
-            if item.get("media_product_type", "REELS") == "REELS" or item.get("media_type") == "VIDEO":
-                process_reel(conn, post_id, item, settings.media_dir, fetch=fetch)
+            if not (item.get("media_product_type", "REELS") == "REELS" or item.get("media_type") == "VIDEO"):
+                continue
+            if item.get("timestamp") and parse_ts(item["timestamp"]) < cutoff:
+                item = {k: v for k, v in item.items() if k != "media_url"}
+            process_reel(conn, post_id, item, settings.media_dir, fetch=fetch)
 
     return run
+
+
+def mark_no_media(conn, items: list[tuple[int, dict]]) -> None:
+    """Fixture/demo polls download nothing: mark media as done so classification can use the caption."""
+    for post_id, _ in items:
+        conn.execute("UPDATE posts SET media_status='none' WHERE id=?", (post_id,))
+    conn.commit()
