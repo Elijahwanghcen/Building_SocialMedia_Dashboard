@@ -97,3 +97,10 @@ def test_first_poll_overrides_page_limit_and_threshold(conn, settings):
     assert not res.paused and src.calls == 3  # no page 2, and 85% < 95% so nothing paused
     assert {r.handle: r for r in res.rows}["alphaapts"].reels_seen == 2
     assert poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T2, mode="fixtures").paused
+
+
+def test_skipped_handles_go_first_next_run(conn, settings):
+    res = poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T1, mode="fixtures")
+    assert [r.handle for r in res.rows if r.status == "skipped"] == ["betaliving", "personalacct"]
+    res2 = poll_once(conn, FixtureSource(G / "poll_2"), comp(settings), now=T2, mode="fixtures")
+    assert [r.handle for r in res2.rows][:2] == ["betaliving", "personalacct"]

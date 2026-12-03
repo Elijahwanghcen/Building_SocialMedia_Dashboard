@@ -264,14 +264,19 @@ Choices made during the build, recorded so you can revisit them.
   the `backfill_state` table (phase recent → history → done, cursor, oldest post reached).
   "Newest handles first" is read as: handles whose latest post is most recent go first. History
   stops at about 90 days or when an account runs out of posts.
-- **Paused accounts.** Seven handles post no reels at all (their latest 25 posts, or every post
-  they have, contain none): skyloftatx (back to 2021), villasonnueces, avanaaustin, north40apts,
-  duvalvilla, promontorypoint and villasatsangabriel. They are kept in the YAML with
+- **Paused accounts.** Eight handles post no reels (their latest 25 posts, or every post they
+  have, contain none): skyloftatx (back to 2021), villasonnueces, avanaaustin, north40apts,
+  duvalvilla, promontorypoint, villasatsangabriel and ellewestave (back to Oct 2026). They are kept in the YAML with
   `paused: true` and the reason in `notes`, so they cost no hourly API calls. Remove `paused` to
   track one again. Skyloft's website also links `skylofttexas`, which may be its active account.
 - **Renamed accounts.** `rioweststudentliving` (Sparq on Rio) and `thesonderyapthomes` (The
   Sondery) now return "cannot be found", so they show as `not_found` with Meta's message until
   the YAML gets their new handles.
+- **Real API budget.** The first live polls showed this app gets roughly 110 Business Discovery
+  calls an hour before Meta's usage header reaches 100% (52 calls moved it from under 35% to 81%).
+  A full poll of ~73 handles is about 65%, so after a full poll the interval doubles to 2 hours
+  (the >50% rule) and returns to hourly once usage falls below 25%. Handles are polled least
+  recently polled first, so any handle skipped by the 80% pause goes first on the next run.
 - **Media.** Frames are taken only for reels posted in the last 30 days (older reels found on an
   account's first poll get the thumbnail only), to avoid downloading hundreds of old videos.
   Videos are deleted right after the 4 frames are extracted.

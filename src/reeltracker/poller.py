@@ -116,7 +116,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
     run_id = conn.execute("INSERT INTO poll_runs(started_at, mode) VALUES (?, ?)", (iso(now), mode)).lastrowid
     conn.commit()
 
-    props = conn.execute("SELECT * FROM properties WHERE active=1 AND handle IS NOT NULL ORDER BY name").fetchall()
+    # Least recently polled first: handles skipped by a pause or budget cap last time go first this time.
+    props = conn.execute("SELECT * FROM properties WHERE active=1 AND handle IS NOT NULL "
+                         "ORDER BY COALESCE(last_polled_at, '') ASC, name").fetchall()
     if only_handles is not None:
         props = [p for p in props if p["handle"] in set(only_handles)]
     rate_limited, regain = False, None
@@ -150,8 +152,8 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                 res = source.business_discovery(p["handle"], after=after)
                 pages += 1
                 if pages == 1:
-                    conn.execute("UPDATE properties SET status='ok', status_detail=NULL, ig_id=? WHERE id=?",
-                                 (res.account.get("id"), p["id"]))
+                    conn.execute("UPDATE properties SET status='ok', status_detail=NULL, ig_id=?, last_polled_at=? "
+                                 "WHERE id=?", (res.account.get("id"), iso(now), p["id"]))
                     row.status = "ok"
                     _account_snapshot(conn, p["id"], res.account, now)
                     from reeltracker.backfill import record_page1_cursor
@@ -197,7 +199,8 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                 row.status, row.detail = "skipped", f"rate limited (code {e.code}): {e.reason}"
             else:
                 status = kind if kind in ("not_found", "not_business") else "error"
-                conn.execute("UPDATE properties SET status=?, status_detail=? WHERE id=?", (status, e.reason, p["id"]))
+                conn.execute("UPDATE properties SET status=?, status_detail=?, last_polled_at=? WHERE id=?",
+                             (status, e.reason, iso(now), p["id"]))
                 row.status, row.detail = status, e.reason
             errors.append({"handle": p["handle"], "status": row.status, "reason": e.reason})
             conn.commit()
