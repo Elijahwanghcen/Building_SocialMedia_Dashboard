@@ -24,7 +24,8 @@ class HandleRow:
     handle: str
     name: str
     status: str
-    reels_seen: int = 0
+    reels_seen: int = 0  # reels tracked for this handle so far (this poll, earlier polls, backfill)
+    this_poll: int = 0  # reels on the pages fetched in this poll
     new: int = 0
     snapshots: int = 0
     detail: str = ""
@@ -163,7 +164,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                     oldest = posted if oldest is None or posted < oldest else oldest
                     if not is_reel(item):
                         continue
-                    row.reels_seen += 1
+                    row.this_poll += 1
                     touched.add(post_id)
                     if new:
                         row.new += 1
@@ -184,7 +185,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                 if not res.next_cursor or source.calls >= budget or (max_pages and pages >= max_pages):
                     break
                 recent = oldest is not None and (now - oldest).total_seconds() / 3600 < max_age_h
-                backfill = known_reels == 0 and row.reels_seen == 0 and pages <= BACKFILL_PAGES
+                backfill = known_reels == 0 and row.this_poll == 0 and pages <= BACKFILL_PAGES
                 if not (recent or backfill):
                     break
                 after = res.next_cursor
@@ -201,6 +202,8 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
             errors.append({"handle": p["handle"], "status": row.status, "reason": e.reason})
             conn.commit()
         total_snaps += row.snapshots
+        row.reels_seen = conn.execute("SELECT COUNT(*) FROM posts WHERE property_id=? AND is_reel=1",
+                                      (p["id"],)).fetchone()[0]
 
     if media_fn and new_reels:
         media_fn(conn, new_reels)
@@ -223,10 +226,12 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
 
 
 def format_table(result: PollResult) -> str:
-    head = f"{'handle':<26}{'status':<14}{'reels_seen':>11}{'new':>6}{'snapshots':>11}  detail"
+    head = f"{'handle':<26}{'status':<14}{'reels_seen':>11}{'this_poll':>10}{'new':>6}{'snapshots':>11}  detail"
     lines = [head, "-" * len(head)]
     for r in result.rows:
-        lines.append(f"{r.handle:<26}{r.status:<14}{r.reels_seen:>11}{r.new:>6}{r.snapshots:>11}  {r.detail[:110]}")
+        lines.append(f"{r.handle:<26}{r.status:<14}{r.reels_seen:>11}{r.this_poll:>10}{r.new:>6}{r.snapshots:>11}  "
+                     f"{r.detail[:110]}")
+    lines.append("reels_seen = reels tracked for the handle so far (polls + backfill); this_poll = reels on this poll's pages")
     lines.append("")
     lines.append(f"api_calls={result.api_calls} new_posts={result.new_posts} snapshots={result.snapshots} "
                  f"errors={len(result.errors)} max_usage={result.max_usage_pct:.0f}% "

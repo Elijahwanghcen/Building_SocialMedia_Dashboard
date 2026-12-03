@@ -43,7 +43,7 @@ def test_new_posts_and_snapshots_only_for_recent_reels(conn, settings):
     res = poll_once(conn, FixtureSource(G / "poll_1"), comp(settings), now=T1, mode="fixtures")
     alpha = {r.handle: r for r in res.rows}["alphaapts"]
     # page 1: 2 reels + 1 image, page 2 fetched because page 1's oldest item is < 8 days: 2 reels
-    assert alpha.reels_seen == 4 and alpha.new == 4
+    assert alpha.reels_seen == 4 and alpha.this_poll == 4 and alpha.new == 4
     # the 20-day-old reel gets no snapshot
     assert alpha.snapshots == 3
     assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 6
@@ -53,7 +53,8 @@ def test_new_posts_and_snapshots_only_for_recent_reels(conn, settings):
 
     res2 = poll_once(conn, FixtureSource(G / "poll_2"), comp(settings), now=T2, mode="fixtures")
     assert res2.new_posts == 0
-    assert {r.handle: r for r in res2.rows}["alphaapts"].snapshots == 3
+    a2 = {r.handle: r for r in res2.rows}["alphaapts"]
+    assert a2.snapshots == 3 and a2.this_poll == 4 and a2.reels_seen == 4
     assert conn.execute("SELECT COUNT(*) FROM account_snapshots").fetchone()[0] == 2  # < 24h apart: not repeated
 
 
