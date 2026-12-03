@@ -19,7 +19,7 @@ from reeltracker.db import iso, utcnow
 
 DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard" / "app.py"
 CLASSIFY_PER_CYCLE = 20
-CLASSIFY_MAX_AGE_DAYS = 30
+CLASSIFY_MAX_AGE_DAYS = 90
 
 
 class AlreadyRunning(RuntimeError):
@@ -93,11 +93,9 @@ class Server:
 
     # -- default work ----------------------------------------------------------------------------------------
     def _poll(self):
-        from reeltracker.poller import format_table, run_poll
+        from reeltracker.poller import poll_and_backfill
 
-        res = run_poll(self.s)
-        self.log(format_table(res))
-        return res
+        return poll_and_backfill(self.s)
 
     def _classify(self):
         from reeltracker.ai.classify import classify_pending

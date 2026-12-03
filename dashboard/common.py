@@ -17,7 +17,7 @@ from reeltracker.metrics import fmt_num
 # Okabe-Ito: colorblind-safe
 PALETTE = ["#0072B2", "#E69F00", "#009E73", "#CC79A7", "#56B4E9", "#D55E00", "#F0E442", "#000000"]
 OURS_BG = "#FFF4D6"
-QUALITY_MARK = {"interpolated": "", "nearest": "≈", "unavailable": ""}
+QUALITY_MARK = {"interpolated": "", "nearest": "≈", "unavailable": "", "first_seen_late": ""}
 CATEGORY_LABELS = {
     "unit_tour": "Unit tour", "amenity_showcase": "Amenity showcase", "resident_event": "Resident event",
     "leasing_special": "Leasing special", "move_in_or_move_out": "Move-in / move-out",
@@ -119,7 +119,7 @@ def load_reels(db_path: str, db_mtime: float) -> pd.DataFrame:  # noqa: ARG001 -
     c = conn()
     df = pd.read_sql_query(
         "SELECT p.id AS post_id, p.ig_media_id, p.permalink, p.caption, p.posted_at, p.first_seen_at, p.media_status, "
-        "p.duration_s, pr.id AS property_id, pr.name AS property, pr.handle, COALESCE(pr.grp,'Comps') AS grp, "
+        "p.duration_s, p.first_seen_late, pr.id AS property_id, pr.name AS property, pr.handle, COALESCE(pr.grp,'Comps') AS grp, "
         "pr.submarket, c.category, c.secondary_category, c.summary, c.on_screen_text, c.features_json, c.hook_style, "
         "c.has_people, c.promo_offer, c.confidence, c.inputs_used, c.model AS ai_model, m.views_1h, m.views_6h, "
         "m.views_24h, m.views_72h, m.views_7d, m.quality_24h, m.likes_24h, m.comments_24h, m.engagement_24h, "

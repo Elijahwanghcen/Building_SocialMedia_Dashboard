@@ -95,7 +95,8 @@ Run as `python -m reeltracker <command>` or `.venv/bin/reeltracker <command>`.
 |---|---|
 | `init-db` | Create/migrate the SQLite database (`data/reeltracker.db`) and sync properties from the YAML |
 | `doctor [--write-ig-id] [--skip-live]` | One PASS/WARN/FAIL line per check: Python packages, ffmpeg, database, `.env` keys (masked), Claude CLI version and login type, token validity and **expiry date**, the 5 required scopes, **data-access expiry date**, IG user ID, and every handle (live Business Discovery lookup; if Meta usage is above 50% it shows each handle's status from the last poll instead, to save API calls). Exits 1 on any FAIL |
-| `poll --once [--fixtures DIR]` | One poll (live, or from a fixtures folder) and a per-handle table: `handle | status | reels_seen | new | snapshots` |
+| `poll --once [--fixtures DIR]` | One poll (live, or from a fixtures folder) and a per-handle table: `handle | status | reels_seen | new | snapshots`; a live poll then continues the backfill (below) with up to 10 calls while Meta usage stays under 80% |
+| `backfill [--stop-at 80] [--max-calls N]` | Fetch older pages per handle: first more pages for handles whose newest 25 posts are all under 8 days old (so every recent reel gets snapshots), then about 90 days of history per handle, handles with the newest posts first. Checks the usage headers after every call and stops at the threshold or on any rate-limit error. Progress is saved per handle in the database, so the next run continues where this one stopped |
 | `poll --loop --interval 60` | Poll repeatedly in the foreground |
 | `classify --pending [--limit N] [--model M]` | Classify new/failed reels that have media ready, newest first, through the `claude` CLI |
 | `classify --post <ig_media_id>` | Re-run classification for one reel |
@@ -131,6 +132,11 @@ time × 1000). Because it needs snapshots on both sides of the 24-hour mark, a r
 **Views so far.** The latest snapshot's count. Shown next to the 24h numbers because it is
 available immediately, but it favours older reels, so the leaderboard and What's Working use
 24h views whenever enough reels have them.
+
+**Reels found late.** Reels first collected by the backfill are marked `first_seen_late`. They have
+no snapshots from their first hours, so their 1h/6h/24h values stay blank (quality
+`first_seen_late`) instead of being treated as 24h numbers. They still count for posting
+frequency, category mix and classification.
 
 **Posting frequency** (trailing 4 and 12 weeks): reels/week, all posts/week, median and mean gap
 between reels in days, share of posts that are reels, a day-of-week × hour histogram in
@@ -247,11 +253,21 @@ Choices made during the build, recorded so you can revisit them.
   per-handle live lookups when usage is above 50%; pagination only continues while page items
   are younger than 8 days, except a one-time backfill of up to 3 extra pages for an account
   whose first page has no reels.
+- **Careful first poll.** The first live poll ran once with a 95% pause threshold, page 1 only
+  (25 posts) per handle, and a hard stop on any Meta rate-limit error (codes 4, 17, 32, 613,
+  80002), waiting `estimated_time_to_regain_access` from the usage header before finishing the
+  remaining handles (`scripts/setup/first_poll.py`). Normal hourly polling uses 80%.
+- **Backfill.** Right after that page-1 pass, a backfill used the remaining headroom up to 95%
+  (`reeltracker backfill --stop-at 95`). From then on every hourly run continues it with at most
+  10 calls (`polling.backfill_calls_per_run`) and only while usage is under 80%. Progress lives in
+  the `backfill_state` table (phase recent → history → done, cursor, oldest post reached).
+  "Newest handles first" is read as: handles whose latest post is most recent go first. History
+  stops at about 90 days or when an account runs out of posts.
 - **Media.** Frames are taken only for reels posted in the last 30 days (older reels found on an
   account's first poll get the thumbnail only), to avoid downloading hundreds of old videos.
   Videos are deleted right after the 4 frames are extracted.
 - **Classification volume.** `serve` classifies at most 20 reels per cycle, newest first, and
-  only reels from the last 30 days, so a large first backlog doesn't burn through your Claude
+  only reels from the last 90 days (the backfill window), so a large first backlog doesn't burn through your Claude
   plan in one go. `classify --pending` without `--limit` does everything.
 - **Views so far.** Since a reel only gets a 24h value when polling covered its first day, the
   dashboard also shows "views so far" (clearly labeled) and What's Working switches to it until

@@ -40,6 +40,16 @@ def cmd_poll(args) -> int:
     return run_poll_cli(s, fixtures=args.fixtures)
 
 
+def cmd_backfill(args) -> int:
+    from reeltracker.backfill import summary
+    from reeltracker.poller import run_backfill
+
+    s = _settings()
+    res = run_backfill(s, stop_pct=args.stop_at, max_calls=args.max_calls)
+    print(summary(res))
+    return 0
+
+
 def cmd_classify(args) -> int:
     from reeltracker.ai.classify import run_classify_cli
 
@@ -107,6 +117,11 @@ def build_parser() -> argparse.ArgumentParser:
     po.add_argument("--interval", type=int, default=60, help="Minutes between polls with --loop")
     po.add_argument("--fixtures", help="Read Graph API responses from this fixtures folder instead of the network")
     po.set_defaults(func=cmd_poll)
+
+    b = sub.add_parser("backfill", help="Fetch older pages (recent reels first, then ~90 days of history)")
+    b.add_argument("--stop-at", type=float, default=80.0, help="Stop when Meta usage reaches this percent")
+    b.add_argument("--max-calls", type=int, default=0, help="Most API calls in this pass (0 = no limit)")
+    b.set_defaults(func=cmd_backfill)
 
     c = sub.add_parser("classify", help="Classify reels through the claude CLI")
     cg = c.add_mutually_exclusive_group(required=True)

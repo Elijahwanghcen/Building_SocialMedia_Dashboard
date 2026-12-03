@@ -36,6 +36,15 @@ def views_at(snaps: list[tuple[datetime, float | None]], posted_at: datetime, ho
     return None, "unavailable"
 
 
+def value_at_age(snaps, posted_at: datetime, hours: float, first_seen_late: bool) -> tuple[float | None, str]:
+    """views_at, except reels found late by backfill never report an age before their first snapshot."""
+    if first_seen_late:
+        first = min((t for t, _ in snaps), default=None)
+        if first is None or first > posted_at + timedelta(hours=hours):
+            return None, "first_seen_late"
+    return views_at(snaps, posted_at, hours)
+
+
 def metric_column(settings) -> str:
     """Main metric: 24h views, or 24h engagement (likes + comments) when VIEWS_AVAILABLE=false."""
     return "views_24h" if (settings is None or settings.views_available) else "engagement_24h"
@@ -44,7 +53,7 @@ def metric_column(settings) -> str:
 def recompute(conn: sqlite3.Connection, post_ids: list[int] | None = None, settings=None,
               now: datetime | None = None) -> int:
     now = now or utcnow()
-    q = "SELECT id, property_id, posted_at FROM posts WHERE is_reel=1"
+    q = "SELECT id, property_id, posted_at, first_seen_late FROM posts WHERE is_reel=1"
     args: tuple = ()
     if post_ids is not None:
         if not post_ids:
@@ -62,12 +71,13 @@ def recompute(conn: sqlite3.Connection, post_ids: list[int] | None = None, setti
         comments = list(zip(ts, [s["comments_count"] for s in snaps], strict=True))
         eng = list(zip(ts, [None if s["like_count"] is None and s["comments_count"] is None
                             else (s["like_count"] or 0) + (s["comments_count"] or 0) for s in snaps], strict=True))
+        late = bool(p["first_seen_late"])
         vals: dict = {}
         for key, h in AGES.items():
-            vals[f"views_{key}"], vals[f"quality_{key}"] = views_at(views, posted, h)
-        vals["likes_24h"], _ = views_at(likes, posted, 24)
-        vals["comments_24h"], _ = views_at(comments, posted, 24)
-        vals["engagement_24h"], vals["quality_engagement_24h"] = views_at(eng, posted, 24)
+            vals[f"views_{key}"], vals[f"quality_{key}"] = value_at_age(views, posted, h, late)
+        vals["likes_24h"], _ = value_at_age(likes, posted, 24, late)
+        vals["comments_24h"], _ = value_at_age(comments, posted, 24, late)
+        vals["engagement_24h"], vals["quality_engagement_24h"] = value_at_age(eng, posted, 24, late)
         fol = conn.execute(
             "SELECT followers_count FROM account_snapshots WHERE property_id=? AND followers_count IS NOT NULL "
             "ORDER BY ABS(julianday(captured_at) - julianday(?)) LIMIT 1", (p["property_id"], p["posted_at"])).fetchone()

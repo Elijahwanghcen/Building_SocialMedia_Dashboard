@@ -153,6 +153,9 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
                                  (res.account.get("id"), p["id"]))
                     row.status = "ok"
                     _account_snapshot(conn, p["id"], res.account, now)
+                    from reeltracker.backfill import record_page1_cursor
+
+                    record_page1_cursor(conn, p["id"], res.next_cursor)
                 oldest = None
                 for item in res.media:
                     post_id, new = _upsert_post(conn, p["id"], item, now)
@@ -267,20 +270,56 @@ def run_poll(settings, fixtures: str | None = None, now: datetime | None = None,
         conn.close()
 
 
+BACKFILL_STOP_PCT = 80.0
+
+
+def run_backfill(settings, stop_pct: float = BACKFILL_STOP_PCT, max_calls: int | None = None):
+    """A backfill pass over the live API (progress is saved, so later runs continue where this one stopped)."""
+    from reeltracker.backfill import backfill_pass
+    from reeltracker.media import media_processor
+
+    comp = load_comp_config(settings.properties_path)
+    if max_calls is None:
+        max_calls = int(comp["polling"].get("backfill_calls_per_run", 10))
+    conn = open_db(settings)
+    try:
+        source = GraphClient(settings, page_size=int(comp["polling"]["page_size"]))
+        source.debug_token()  # one cheap call to read the current usage headers first
+        return backfill_pass(conn, source, stop_pct=stop_pct, max_calls=max_calls or None,
+                             media_fn=media_processor(settings), metrics_settings=settings,
+                             page_size=int(comp["polling"]["page_size"]))
+    finally:
+        conn.close()
+
+
+def poll_and_backfill(settings) -> PollResult:
+    """The hourly unit of work: poll every handle, then continue the backfill a few calls at a time under 80%."""
+    from reeltracker.backfill import summary
+
+    result = run_poll(settings)
+    print(format_table(result), flush=True)
+    if not result.paused and result.max_usage_pct < BACKFILL_STOP_PCT:
+        print(summary(run_backfill(settings)), flush=True)
+    else:
+        print("backfill: skipped this run (poll was paused or usage is high)", flush=True)
+    return result
+
+
 def run_poll_cli(settings, fixtures: str | None = None) -> int:
     if not fixtures and not settings.access_token:
         print("ACTION NEEDED: META_ACCESS_TOKEN is missing from .env")
         return 1
-    result = run_poll(settings, fixtures=fixtures)
-    print(format_table(result))
+    if fixtures:
+        print(format_table(run_poll(settings, fixtures=fixtures)))
+        return 0
+    poll_and_backfill(settings)
     return 0
 
 
 def poll_loop(settings, interval_minutes: int = 60) -> int:
     interval = interval_minutes
     while True:
-        result = run_poll(settings)
-        print(format_table(result), flush=True)
+        result = poll_and_backfill(settings)
         interval = max(interval_minutes, result.next_interval_minutes)
         print(f"sleeping {interval} min (Ctrl+C to stop)", flush=True)
         time.sleep(interval * 60)

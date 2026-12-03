@@ -54,4 +54,4 @@ def test_token_refresh_writes_env_without_printing(settings, capsys):
 
 def test_cli_has_every_command():
     sub = build_parser()._subparsers._group_actions[0].choices
-    assert set(sub) == {"init-db", "doctor", "poll", "classify", "metrics", "report", "digest", "token", "demo", "serve"}
+    assert set(sub) == {"init-db", "doctor", "poll", "classify", "metrics", "report", "digest", "token", "demo", "serve", "backfill"}
