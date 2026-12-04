@@ -11,7 +11,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 PAGES = [("1_this_week", ""), ("2_reel_gallery", "reel_gallery"), ("3_whats_working", "whats_working"),
-         ("4_property_profiles", "property_profiles"), ("5_digests", "digests"), ("6_data_export", "data_export")]
+         ("4_property_profiles", "property_profiles"), ("4b_trends", "trends"), ("5_digests", "digests"), ("6_data_export", "data_export")]
 
 
 def main() -> None:

@@ -59,7 +59,10 @@ def test_new_posts_and_snapshots_only_for_recent_posts(conn, settings):
 
 
 def test_rate_limit_header_pauses_rest_of_run(conn, settings):
-    res = poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T1, mode="fixtures")
+    from reeltracker.poller import PAUSE_PCT
+
+    assert PAUSE_PCT == 95  # the fixture reports 85%, so these tests pause at 80% explicitly
+    res = poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T1, mode="fixtures", pause_pct=80)
     assert res.paused
     by = {r.handle: r for r in res.rows}
     assert by["alphaapts"].status == "ok"
@@ -96,11 +99,12 @@ def test_first_poll_overrides_page_limit_and_threshold(conn, settings):
     res = poll_once(conn, src, comp(settings), now=T1, mode="fixtures", pause_pct=95, max_pages=1)
     assert not res.paused and src.calls == 3  # no page 2, and 85% < 95% so nothing paused
     assert {r.handle: r for r in res.rows}["alphaapts"].reels_seen == 2
-    assert poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T2, mode="fixtures").paused
+    assert poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T2, mode="fixtures",
+                     pause_pct=80).paused
 
 
 def test_skipped_handles_go_first_next_run(conn, settings):
-    res = poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T1, mode="fixtures")
+    res = poll_once(conn, FixtureSource(G / "rate_limited"), comp(settings), now=T1, mode="fixtures", pause_pct=80)
     assert [r.handle for r in res.rows if r.status == "skipped"] == ["betaliving", "personalacct"]
     res2 = poll_once(conn, FixtureSource(G / "poll_2"), comp(settings), now=T2, mode="fixtures")
     assert [r.handle for r in res2.rows][:2] == ["betaliving", "personalacct"]

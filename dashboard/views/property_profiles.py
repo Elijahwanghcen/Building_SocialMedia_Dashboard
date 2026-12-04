@@ -108,6 +108,22 @@ if not empty_notice(c):
     else:
         st.caption(f"Followers trend: {len(fol)} daily snapshot so far; the line appears after the second day.")
 
+    year = df_all[df_all["posted_dt"] >= now - timedelta(days=365)]
+    year = year[year["so_far"].notna()].copy()
+    if year.empty:
+        st.caption(f"Engagement over time: no {w['many']} with numbers in the last 12 months yet.")
+    else:
+        year["Month"] = year["posted_local"].dt.tz_localize(None).dt.to_period("M").dt.start_time
+        mine = year[year["property"] == prop].groupby("Month")["so_far"].median().rename(prop)
+        comps = year[year["property"] != prop].groupby("Month")["so_far"].median().rename("Comp median")
+        eg = pd.concat([mine, comps], axis=1).reset_index().melt("Month", var_name="Line", value_name="median")
+        fig = px.line(eg.dropna(), x="Month", y="median", color="Line", markers=True,
+                      color_discrete_sequence=[PALETTE[0], PALETTE[7]])
+        fig.update_layout(height=300, title=f"Engagement over time (median {w['so_far']} per {w['one']}, by month "
+                          "posted, last 12 months)", margin=dict(l=10, r=10, t=40, b=10), xaxis_title="Month posted",
+                          yaxis_title=f"Median {w['measure']}", legend_title="")
+        st.plotly_chart(fig, use_container_width=True)
+
     st.subheader(f"Top 5 {w['many']}")
     top = me.sort_values(["metric", "so_far"], ascending=False, na_position="last").head(5)
     cols = st.columns(5)

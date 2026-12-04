@@ -68,7 +68,8 @@ git-ignored because it's your private comp set.)
 ```
 
 `serve` polls right away and then every hour, downloads frames for new reels and the image of
-new photo/carousel posts, classifies up to 20 new posts after each poll through the `claude` CLI, writes a digest every Monday, and serves
+new photo/carousel posts, classifies up to 20 new posts after each poll through the `claude` CLI, fetches older history
+between polls (every 15 minutes while any is left, up to 95% Meta usage, stopping an hour before the next poll), writes a digest every Monday, and serves
 the dashboard at http://localhost:8501 (your browser opens to it). Leave the terminal open;
 **Ctrl+C** stops everything cleanly. A lock file in `data/` stops two pollers running at once.
 
@@ -85,7 +86,8 @@ Meta calls on posts that were just collected.
 | **This Week** | KPI tiles (comp posts, median 24h views or likes + comments, top post, most active property, each vs last week), the comp leaderboard with your own rows highlighted (a **Week** slider flips the "Posts this week / Week before / Change / 4-wk avg" columns to any of the last 52 weeks; "–" means that account's history isn't collected back that far yet), and posts that are new since your last visit |
 | **Gallery** | Every post as a card (thumbnail, format, property, time, category, AI summary, 24h number, likes/comments), sortable; open one for its curve and full classification |
 | **What's Working** | Median 24h number by category and by hook style (and by format — photo vs carousel vs reel — when feed posts are shown), a best day × hour heatmap, people vs no people, and a **Specials & Offers** table of every promo comps advertised |
-| **Property Profiles** | One property's posting cadence, category mix, followers trend, top 5 posts and how it compares with the comp median |
+| **Trends** | The last 12 months: median engagement per post by week or month (per post or per 1K followers), comp median plus up to 8 properties you pick; posts per week by format; and **followers** — a table of current followers with 7-day, 30-day and since-tracking-began changes, and a chart of follower growth |
+| **Property Profiles** | One property's posting cadence, category mix, followers trend, engagement by month vs the comp median (12 months), top 5 posts and how it compares with the comp median |
 | **Digests** | The AI digests, newest first, with a **Generate now** button |
 | **Data & Export** | CSV/Excel downloads (reels, feed posts, snapshots, leaderboard) and polling health: recent runs, API calls, Meta usage, accounts the API can't see and why |
 
@@ -105,8 +107,8 @@ Run as `python -m reeltracker <command>` or `.venv/bin/reeltracker <command>`.
 |---|---|
 | `init-db` | Create/migrate the SQLite database (`data/reeltracker.db`) and sync properties from the YAML |
 | `doctor [--write-ig-id] [--skip-live]` | One PASS/WARN/FAIL line per check: Python packages, ffmpeg, database, `.env` keys (masked), Claude CLI version and login type, token validity and **expiry date**, the 5 required scopes, **data-access expiry date**, IG user ID, and every handle (live Business Discovery lookup; if Meta usage is above 50% it shows each handle's status from the last poll instead, to save API calls). Exits 1 on any FAIL |
-| `poll --once [--fixtures DIR]` | One poll (live, or from a fixtures folder) and a per-handle table: `handle | status | reels_seen | new | snapshots`; a live poll then continues the backfill (below) with up to 10 calls while Meta usage stays under 80% |
-| `backfill [--stop-at 80] [--max-calls N]` | Fetch older pages per handle: first more pages for handles whose newest 25 posts are all under 8 days old (so every recent reel gets snapshots), then about 90 days of history per handle, handles with the newest posts first. Checks the usage headers after every call and stops at the threshold or on any rate-limit error. Progress is saved per handle in the database, so the next run continues where this one stopped |
+| `poll --once [--fixtures DIR]` | One poll (live, or from a fixtures folder) and a per-handle table: `handle | status | reels_seen | new | snapshots`; a live poll then continues the backfill (below) with up to 10 calls while Meta usage stays under 95% |
+| `backfill [--stop-at 95] [--max-calls N]` | Fetch older pages per handle: first more pages for handles whose newest 25 posts are all under 8 days old (so every recent reel gets snapshots), then 12 months of history per handle, handles with the newest posts first. Checks the usage headers after every call and stops at the threshold or on any rate-limit error. Progress is saved per handle in the database, so the next run continues where this one stopped |
 | `poll --loop --interval 60` | Poll repeatedly in the foreground |
 | `classify --pending [--limit N] [--model M]` | Classify new/failed reels that have media ready, newest first, through the `claude` CLI |
 | `classify --post <ig_media_id>` | Re-run classification for one reel |
@@ -228,7 +230,7 @@ For unattended AI calls from a scheduler, create a token with `claude setup-toke
   alone. ACTION NEEDED: check the app's alerts at developers.facebook.com; once it is lifted,
   `doctor` passes again and the next poll resumes normally.
 - **Polls slowing down.** Meta's usage headers above 50% double the poll interval (up to 4h);
-  above 80% the rest of that poll is skipped. The interval returns to normal below 25%.
+  above 95% the rest of that poll is skipped. The interval returns to normal below 25%.
 
 ---
 
@@ -279,13 +281,19 @@ Choices made during the build, recorded so you can revisit them.
 - **Careful first poll.** The first live poll ran once with a 95% pause threshold, page 1 only
   (25 posts) per handle, and a hard stop on any Meta rate-limit error (codes 4, 17, 32, 613,
   80002), waiting `estimated_time_to_regain_access` from the usage header before finishing the
-  remaining handles (`scripts/setup/first_poll.py`). Normal hourly polling uses 80%.
+  remaining handles (`scripts/setup/first_poll.py`). Normal polling now also pauses at 95%.
 - **Backfill.** Right after that page-1 pass, a backfill used the remaining headroom up to 95%
   (`reeltracker backfill --stop-at 95`). From then on every hourly run continues it with at most
-  10 calls (`polling.backfill_calls_per_run`) and only while usage is under 80%. Progress lives in
+  10 calls (`polling.backfill_calls_per_run`) and only while usage is under 95%; `serve` also runs
+  catch-up passes between polls (every 15 minutes, until usage reaches 95%, never in the hour before
+  a poll so the poll starts with usage low). Images and metrics are saved after every page, so a
+  pass stopped part-way leaves nothing half done; a post whose image step never ran gets it when
+  its page is read again. Progress lives in
   the `backfill_state` table (phase recent → history → done, cursor, oldest post reached).
   "Newest handles first" is read as: handles whose latest post is most recent go first. History
-  stops at about 90 days or when an account runs out of posts.
+  stops at 12 months (it was 90 days until Dec 4, 2026; migration 005 reopened handles that had
+  stopped at 90 days, from their saved cursor) or when an account runs out of posts. Posts found
+  by the backfill are counted once (their final likes, comments and views), with no 24h number.
 - **Paused accounts.** Eight handles post no reels (their latest 25 posts, or every post they
   have, contain none): skyloftatx (back to 2021), villasonnueces, avanaaustin, north40apts,
   duvalvilla, promontorypoint, villasatsangabriel and ellewestave (back to Oct 2026). They are kept in the YAML with
@@ -298,13 +306,16 @@ Choices made during the build, recorded so you can revisit them.
   calls an hour before Meta's usage header reaches 100% (52 calls moved it from under 35% to 81%).
   A full poll of ~73 handles is about 65%, so after a full poll the interval doubles to 2 hours
   (the >50% rule) and returns to hourly once usage falls below 25%. Handles are polled least
-  recently polled first, so any handle skipped by the 80% pause goes first on the next run.
+  recently polled first, so any handle skipped by the 95% pause goes first on the next run.
 - **Media.** Frames are taken only for reels posted in the last 30 days (older reels found on an
   account's first poll get the thumbnail only), to avoid downloading hundreds of old videos.
   Videos are deleted right after the 4 frames are extracted.
 - **Classification volume.** `serve` classifies at most 20 reels per cycle, newest first, and
-  only reels from the last 90 days (the backfill window), so a large first backlog doesn't burn through your Claude
-  plan in one go. `classify --pending` without `--limit` does everything.
+  only posts from the last 90 days, so the 12-month history doesn't burn through your Claude
+  plan; older posts show "Not classified (over 90 days old)". `classify --pending` without `--limit` does everything.
+- **Followers.** Meta's Business Discovery returns only today's follower count, so follower
+  history starts when tracking began (Dec 2, 2026) with one reading per account per day
+  (`account_snapshots`). "Per 1K followers" on Trends divides by the current count.
 - **Views so far.** Since a reel only gets a 24h value when polling covered its first day, the
   dashboard also shows "views so far" (clearly labeled) and What's Working switches to it until
   at least 8 reels in range have a 24h value.

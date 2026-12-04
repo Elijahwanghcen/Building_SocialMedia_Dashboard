@@ -119,7 +119,7 @@ def build_parser() -> argparse.ArgumentParser:
     po.set_defaults(func=cmd_poll)
 
     b = sub.add_parser("backfill", help="Fetch older pages (recent reels first, then ~90 days of history)")
-    b.add_argument("--stop-at", type=float, default=80.0, help="Stop when Meta usage reaches this percent")
+    b.add_argument("--stop-at", type=float, default=95.0, help="Stop when Meta usage reaches this percent")
     b.add_argument("--max-calls", type=int, default=0, help="Most API calls in this pass (0 = no limit)")
     b.set_defaults(func=cmd_backfill)
 

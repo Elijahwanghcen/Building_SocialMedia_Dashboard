@@ -1,7 +1,7 @@
 """Backfill: fetch older pages per handle, a little at a time, with progress kept in `backfill_state`.
 
 Order: (1) handles whose newest page is still all under 8 days old get more pages so every recent reel
-gets snapshots; (2) then ~90 days of history per handle, handles with the newest posts first.
+gets snapshots; (2) then 12 months of history per handle, handles with the newest posts first.
 Usage headers are checked after every call; a rate-limit error or the usage threshold stops the pass.
 Reels and feed posts first found by backfill are flagged `first_seen_late` (no true 24h numbers).
 """
@@ -17,7 +17,7 @@ from reeltracker.db import iso, parse_ts, utcnow
 from reeltracker.graph import GraphError
 from reeltracker.poller import _upsert_post, is_reel
 
-HISTORY_DAYS = 90
+HISTORY_DAYS = 365  # 12 months of history per handle
 RECENT_HOURS = 192  # 8 days, same as the snapshot window
 
 
@@ -81,14 +81,14 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
     now = now or utcnow()
     init_states(conn, page_size, now)
     res = BackfillResult()
+    if source.max_usage_pct >= stop_pct:  # nothing to do: no run row, so idle checks don't fill the run log
+        res.stopped = f"usage {source.max_usage_pct:.0f}% already at/above {stop_pct:.0f}%"
+        res.usage_pct, res.progress = source.max_usage_pct, progress(conn)
+        return res
     run_id = conn.execute("INSERT INTO poll_runs(started_at, mode) VALUES (?, ?)", (iso(now), mode)).lastrowid
     conn.commit()
     start_calls = source.calls
-    touched: set[int] = set()
-    new_media: list[tuple[int, dict]] = []
     errors: list[dict] = []
-    if source.max_usage_pct >= stop_pct:
-        res.stopped = f"usage {source.max_usage_pct:.0f}% already at/above {stop_pct:.0f}%"
 
     for stage in ("recent", "history"):
         if res.stopped:
@@ -113,26 +113,31 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                                      (iso(now), st["property_id"]))
                     break
                 res.pages += 1
+                page_media: list[tuple[int, dict]] = []
+                page_touched: set[int] = set()
                 for item in page.media:
                     post_id, new = _upsert_post(conn, st["property_id"], item, now)
+                    if not new and conn.execute("SELECT media_status FROM posts WHERE id=?",
+                                                (post_id,)).fetchone()[0] == "pending":
+                        page_media.append((post_id, item))  # found earlier, but its image step never ran
                     posted = parse_ts(item["timestamp"])
                     if oldest is None or posted < parse_ts(oldest):
                         oldest = iso(posted)
                     if new:
-                        touched.add(post_id)
+                        page_touched.add(post_id)
                         conn.execute("UPDATE posts SET first_seen_late=1 WHERE id=?", (post_id,))
                         if is_reel(item):
                             res.new_posts += 1
                         else:
                             res.new_feed += 1
-                        new_media.append((post_id, item))
+                        page_media.append((post_id, item))
                     age_h = (now - posted).total_seconds() / 3600
                     if 0 <= age_h < RECENT_HOURS:
                         conn.execute("INSERT INTO snapshots(post_id, captured_at, age_hours, view_count, like_count, "
                                      "comments_count) VALUES (?,?,?,?,?,?)",
                                      (post_id, iso(now), round(age_h, 3), item.get("view_count"),
                                       item.get("like_count"), item.get("comments_count")))
-                        touched.add(post_id)
+                        page_touched.add(post_id)
                         res.snapshots += 1
                 cursor = page.next_cursor
                 age_h = (now - parse_ts(oldest)).total_seconds() / 3600 if oldest else 0
@@ -144,6 +149,13 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                              "calls=calls+1, updated_at=? WHERE property_id=?",
                              (phase, cursor, oldest, iso(now), st["property_id"]))
                 conn.commit()
+                # images and metrics per page, so a pass that is stopped part-way leaves nothing half done
+                if media_fn and page_media:
+                    media_fn(conn, page_media)
+                if page_touched:
+                    from reeltracker.metrics import recompute
+
+                    recompute(conn, post_ids=sorted(page_touched), settings=metrics_settings, now=now)
                 usage = max(page.usage_pct, source.max_usage_pct)
                 if usage >= stop_pct:
                     res.stopped = f"usage reached {usage:.0f}% (limit {stop_pct:.0f}%)"
@@ -151,12 +163,6 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
                 break
 
     conn.commit()
-    if media_fn and new_media:
-        media_fn(conn, new_media)
-    if touched:
-        from reeltracker.metrics import recompute
-
-        recompute(conn, post_ids=sorted(touched), settings=metrics_settings, now=now)
     res.calls = source.calls - start_calls
     res.usage_pct = source.max_usage_pct
     conn.execute("UPDATE poll_runs SET finished_at=?, api_calls=?, new_posts=?, snapshots=?, errors_json=?, "
@@ -165,6 +171,13 @@ def backfill_pass(conn: sqlite3.Connection, source, *, stop_pct: float = 80.0, m
     conn.commit()
     res.progress = progress(conn)
     return res
+
+
+def pending(conn) -> bool:
+    """True while any polled handle still has backfill pages to fetch."""
+    return conn.execute(
+        "SELECT 1 FROM backfill_state b JOIN properties pr ON pr.id=b.property_id "
+        "WHERE b.phase<>'done' AND pr.active=1 AND pr.status='ok' LIMIT 1").fetchone() is not None
 
 
 def progress(conn) -> list[dict]:

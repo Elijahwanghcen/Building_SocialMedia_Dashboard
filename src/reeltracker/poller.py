@@ -12,7 +12,7 @@ from reeltracker.config import load_comp_config
 from reeltracker.db import iso, open_db, parse_ts, utcnow
 from reeltracker.graph import FixtureSource, GraphClient, GraphError
 
-PAUSE_PCT = 80.0
+PAUSE_PCT = 95.0
 SLOW_PCT = 50.0
 NORMAL_PCT = 25.0
 MAX_INTERVAL = 240
@@ -109,7 +109,7 @@ def poll_once(conn: sqlite3.Connection, source, comp: dict, *, now: datetime | N
               only_handles: list[str] | None = None) -> PollResult:
     """One pass over every tracked property. One bad handle never stops the poll.
 
-    Overrides (used for a careful first poll): `pause_pct` (default 80), `max_pages` (None = normal
+    Overrides (used for a careful first poll): `pause_pct` (default 95), `max_pages` (None = normal
     pagination rules), `only_handles` (poll just these). A Meta rate-limit error always stops the run.
     """
     now = now or utcnow()
@@ -295,7 +295,7 @@ def run_poll(settings, fixtures: str | None = None, now: datetime | None = None,
         conn.close()
 
 
-BACKFILL_STOP_PCT = 80.0
+BACKFILL_STOP_PCT = 95.0
 
 
 def run_backfill(settings, stop_pct: float = BACKFILL_STOP_PCT, max_calls: int | None = None):
@@ -317,8 +317,24 @@ def run_backfill(settings, stop_pct: float = BACKFILL_STOP_PCT, max_calls: int |
         conn.close()
 
 
+def backfill_catchup(settings) -> str | None:
+    """Between polls: keep fetching history pages until usage reaches the threshold (None when nothing is left)."""
+    from reeltracker.backfill import pending, summary
+
+    conn = open_db(settings)
+    try:
+        if not pending(conn):
+            return None
+    finally:
+        conn.close()
+    try:
+        return summary(run_backfill(settings, max_calls=0))
+    except GraphError as e:
+        return f"backfill: skipped ({e.reason})"
+
+
 def poll_and_backfill(settings) -> PollResult:
-    """The hourly unit of work: poll every handle, then continue the backfill a few calls at a time under 80%."""
+    """The hourly unit of work: poll every handle, then continue the backfill a few calls at a time under 95%."""
     from reeltracker.backfill import summary
 
     result = run_poll(settings)

@@ -13,7 +13,7 @@ from reeltracker.poller import poll_once
 from tests.conftest import FIXTURES
 
 DASH = Path(__file__).resolve().parents[1] / "dashboard"
-PAGES = ["this_week", "reel_gallery", "whats_working", "property_profiles", "digests", "data_export"]
+PAGES = ["this_week", "reel_gallery", "whats_working", "property_profiles", "trends", "digests", "data_export"]
 
 
 def _fill(conn, settings):
@@ -113,7 +113,7 @@ def test_leaderboard_week_slider_flips_weeks(conn, settings, monkeypatch):
     assert not at.exception
 
 
-@pytest.mark.parametrize("page", PAGES[:4])  # the pages with sidebar filters
+@pytest.mark.parametrize("page", PAGES[:5])  # the pages with sidebar filters
 @pytest.mark.parametrize("mode", ["Feed posts", "Reels + feed posts"])
 def test_pages_render_for_feed_posts(page, mode, conn, settings, monkeypatch):
     monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
@@ -138,3 +138,35 @@ def test_switch_changes_leaderboard_measure(conn, settings, monkeypatch):
     assert {"Posts this week", "Median likes + comments so far", "Median 24h likes + comments"} <= cols
     assert at.metric[0].label == "Posts by comps (7 days)"
     assert any("photos and carousels only" in c.value for c in at.caption)
+
+
+def test_trends_page_engagement_and_followers(conn, settings, monkeypatch):
+    monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
+    _fill(conn, settings)
+    pid = conn.execute("SELECT id FROM properties ORDER BY id LIMIT 1").fetchone()[0]
+    conn.execute("INSERT INTO account_snapshots(property_id, captured_at, followers_count) VALUES (?,?,?)",
+                 (pid, "2026-11-20T12:00:00Z", 1000))
+    conn.commit()
+    at = AppTest.from_file(str(DASH / "views" / "trends.py"), default_timeout=60)
+    at.run()
+    assert not at.exception, at.exception
+    heads = [h.value for h in at.subheader]
+    assert any(h.startswith("Engagement over time") for h in heads) and "Followers" in heads
+    tbl = at.dataframe[0].value
+    assert {"Property", "Followers", "Change (7 days)", "Growth %"} <= set(tbl.columns)
+    for by, per in [("Month", "Per 1K followers"), ("Week", "Per post")]:
+        at.radio(key="trend_by").set_value(by)
+        at.radio(key="trend_per").set_value(per).run()
+        assert not at.exception, at.exception
+    at.radio(key="trend_fol_how").set_value("Follower count").run()
+    assert not at.exception
+
+
+def test_data_export_while_a_run_is_in_progress(conn, settings, monkeypatch):
+    """A backfill still running has no finish time or totals; the health tiles use the last finished run."""
+    monkeypatch.setenv("REELTRACKER_HOME", str(settings.root))
+    _fill(conn, settings)
+    conn.execute("INSERT INTO poll_runs(started_at, mode) VALUES ('2026-12-01T15:00:00Z', 'backfill')")
+    conn.commit()
+    at = _run("data_export")
+    assert not at.exception, at.exception

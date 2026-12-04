@@ -30,6 +30,8 @@ HOOK_LABELS = {"question": "Question", "reveal": "Reveal", "trend_audio": "Trend
                "walkthrough": "Walkthrough", "talking_head": "Talking head", "text_overlay": "Text overlay",
                "other": "Other"}
 DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+AI_MAX_AGE_DAYS = 90  # serve classifies posts up to this old (CLASSIFY_MAX_AGE_DAYS); older history is not
+NOT_CLASSIFIED_OLD = "Not classified (over 90 days old)"
 
 
 def _missing(v) -> bool:
@@ -50,13 +52,16 @@ def local_label(ts, tz) -> str:
         return "–"
     dt = parse_ts(ts) if isinstance(ts, str) else ts
     loc = dt.astimezone(tz)
-    if datetime.now(tz) - loc > timedelta(days=6):
+    now = datetime.now(tz)
+    if loc.year != now.year:
+        return loc.strftime("%a %b %-d, %Y, %-I:%M %p")
+    if now - loc > timedelta(days=6):
         return loc.strftime("%a %b %-d, %-I:%M %p")
     return loc.strftime("%a %-I:%M %p")
 
 
 def ago(ts) -> str:
-    if not ts:
+    if not ts or (isinstance(ts, float) and ts != ts):
         return "never"
     mins = (datetime.now(UTC) - parse_ts(ts)).total_seconds() / 60
     if mins < 1:
@@ -166,6 +171,8 @@ def load_reels(db_path: str, db_mtime: float) -> pd.DataFrame:  # noqa: ARG001 -
     tz = settings().tz
     df["posted_local"] = df["posted_dt"].dt.tz_convert(tz)
     df["category_label"] = df["category"].map(nice_cat)
+    too_old = df["category"].isna() & (df["posted_dt"] < pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=AI_MAX_AGE_DAYS))
+    df.loc[too_old, "category_label"] = NOT_CLASSIFIED_OLD
     df["hook_label"] = df["hook_style"].map(nice_hook)
     df["format_label"] = [format_label(t, r) for t, r in zip(df["media_type"], df["is_reel"], strict=True)]
     eng = df["latest_likes"].fillna(0) + df["latest_comments"].fillna(0)

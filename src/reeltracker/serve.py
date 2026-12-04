@@ -1,4 +1,5 @@
-"""`serve`: poll now and every interval, classify new reels, write a digest on Mondays, and serve the dashboard."""
+"""`serve`: poll now and every interval, fetch older history between polls, classify new posts, write a digest
+on Mondays, and serve the dashboard."""
 from __future__ import annotations
 
 import json
@@ -20,6 +21,8 @@ from reeltracker.db import iso, parse_ts, utcnow
 DASHBOARD = Path(__file__).resolve().parents[2] / "dashboard" / "app.py"
 CLASSIFY_PER_CYCLE = 20
 CLASSIFY_MAX_AGE_DAYS = 90
+CATCHUP_EVERY_MIN = 15  # between polls, fetch more history this often while any is left
+CATCHUP_QUIET_MIN = 60  # ...but stop this long before the next poll so Meta usage settles first
 
 
 class AlreadyRunning(RuntimeError):
@@ -75,13 +78,16 @@ class FileLock:
 class Server:
     def __init__(self, settings, interval: int = 60, port: int = 8501, poll_fn: Callable | None = None,
                  classify_fn: Callable | None = None, digest_fn: Callable | None = None, start_dashboard: bool = True,
-                 log: Callable[[str], None] | None = None):
+                 log: Callable[[str], None] | None = None, catchup_fn: Callable | None = None):
         self.s = settings
         self.interval = interval
         self.port = port
         self.poll_fn = poll_fn or self._poll
         self.classify_fn = classify_fn or self._classify
         self.digest_fn = digest_fn or self._digest
+        # history catch-up between polls (only with the real poller unless a test passes one)
+        self.catchup_fn = catchup_fn if catchup_fn is not None else (self._catchup if poll_fn is None else None)
+        self.catchup_open = True
         self.start_dashboard = start_dashboard
         self.log = log or (lambda m: print(m, flush=True))
         self.lock = FileLock(settings.data_dir / "serve.lock")
@@ -97,6 +103,11 @@ class Server:
         from reeltracker.poller import poll_and_backfill
 
         return poll_and_backfill(self.s)
+
+    def _catchup(self):
+        from reeltracker.poller import backfill_catchup
+
+        return backfill_catchup(self.s)
 
     def _classify(self):
         from reeltracker.ai.classify import classify_pending
@@ -163,17 +174,37 @@ class Server:
             return None
         return due if due > utcnow() else None
 
+    def _wait_until(self, until: datetime) -> None:
+        """Sleep until the next poll; meanwhile fetch older history every few minutes while any is left,
+        stopping an hour before the poll so the poll starts with Meta usage low."""
+        while not self.stop_event.is_set():
+            left = (until - utcnow()).total_seconds()
+            if left <= 0:
+                return
+            if self.catchup_fn and self.catchup_open and left > CATCHUP_QUIET_MIN * 60:
+                try:
+                    msg = self.catchup_fn()
+                    if msg is None:
+                        self.catchup_open = False  # history complete; checked again after the next poll
+                    else:
+                        self.log(f"catch-up {msg}")
+                except Exception:  # noqa: BLE001 - a failed catch-up must not stop serve
+                    self.log(f"catch-up step failed:\n{traceback.format_exc(limit=3)}")
+                left = (until - utcnow()).total_seconds()
+            self.stop_event.wait(max(0.0, min(CATCHUP_EVERY_MIN * 60, left)))
+
     def _loop(self) -> None:
         if self.resume_at and not self.stop_event.is_set():
             self.log(f"last poll was recent: next poll at {self.resume_at.astimezone(self.s.tz):%I:%M %p %Z} "
                      "(restarting does not poll again early)")
-            self.stop_event.wait(max(0.0, (self.resume_at - utcnow()).total_seconds()))
+            self._wait_until(self.resume_at)
         while not self.stop_event.is_set():
             self.cycle()
+            self.catchup_open = True
             nxt = utcnow() + timedelta(minutes=self.current_interval)
             self._write_state(last_poll_at=iso(utcnow()), next_poll_at=iso(nxt), interval_minutes=self.current_interval)
             self.log(f"next poll at {nxt.astimezone(self.s.tz):%I:%M %p %Z} (every {self.current_interval} min)")
-            self.stop_event.wait(self.current_interval * 60)
+            self._wait_until(nxt)
 
     # -- lifecycle -------------------------------------------------------------------------------------------
     def start(self) -> None:

@@ -87,3 +87,26 @@ def test_restart_waits_for_the_scheduled_poll(settings, conn):
         assert state["next_poll_at"] > iso(utcnow() + timedelta(minutes=100))
     finally:
         srv.stop()
+
+
+def test_catchup_fetches_history_between_polls_until_done(settings, conn):
+    """Between polls serve keeps fetching older history, stopping an hour before the next poll."""
+    from datetime import timedelta
+
+    from reeltracker import serve as serve_mod
+    from reeltracker.db import utcnow
+
+    runs, logs = [], []
+    results = iter(["backfill: 40 calls", None])
+    srv = Server(settings, poll_fn=lambda: None, classify_fn=lambda: None, digest_fn=lambda: None,
+                 start_dashboard=False, log=logs.append, catchup_fn=lambda: runs.append(1) or next(results))
+    srv.stop_event.wait = lambda secs: srv.stop_event.set() if len(runs) >= 2 else None  # no real sleeping
+    srv._wait_until(utcnow() + timedelta(hours=3))
+    assert len(runs) == 2 and srv.catchup_open is False
+    assert any("catch-up backfill: 40 calls" in m for m in logs)
+    runs.clear()
+    srv.stop_event.clear()
+    srv.catchup_open = True
+    srv.stop_event.wait = lambda secs: srv.stop_event.set()
+    srv._wait_until(utcnow() + timedelta(minutes=serve_mod.CATCHUP_QUIET_MIN - 5))
+    assert runs == []  # too close to the next poll

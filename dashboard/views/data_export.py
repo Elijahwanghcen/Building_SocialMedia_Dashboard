@@ -48,18 +48,25 @@ runs = pd.read_sql_query("SELECT * FROM poll_runs ORDER BY id DESC LIMIT 15", c)
 if runs.empty:
     st.info("No polls yet: the first poll runs as soon as `reeltracker serve` starts.")
 else:
-    last = runs.iloc[0]
+    done = runs[runs["finished_at"].notna()]
+    polls = done[done["mode"] == "live"]  # the tiles describe the last regular poll, not backfill passes
+    last = (polls if len(polls) else done if len(done) else runs).iloc[0].where(lambda r: r.notna(), None)
+    started = pd.to_datetime(runs["started_at"], utc=True)
+    recent = started > pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=2)
+    unfinished = runs["finished_at"].isna()
+    runs["mode"] = runs["mode"].where(~unfinished, runs["mode"] + recent.map({True: " (running)", False: " (stopped)"}))
     a, b, d, e = st.columns(4)
     a.metric("Last poll", ago(last["finished_at"] or last["started_at"]))
     b.metric("API calls (last poll)", int(last["api_calls"] or 0))
     d.metric("Meta usage (last poll)", f"{(last['max_usage_pct'] or 0):.0f}%",
-             help="Highest percentage in Meta's usage headers. Polling slows down above 50% and pauses above 80%.")
+             help="Highest percentage in Meta's usage headers. Polling slows down above 50% and pauses above 95%.")
     e.metric("Errors (last poll)", len(json.loads(last["errors_json"] or "[]")))
     view = pd.DataFrame({
         "Started": runs["started_at"].map(lambda t: local_label(t, s.tz)),
         "Mode": runs["mode"], "API calls": runs["api_calls"], "New posts": runs["new_posts"],
-        "Snapshots": runs["snapshots"], "Errors": runs["errors_json"].map(lambda j: len(json.loads(j or "[]"))),
-        "Usage %": runs["max_usage_pct"].round(0), "Next poll in (min)": runs["next_interval_minutes"]})
+        "Snapshots": runs["snapshots"], "Errors": runs["errors_json"].map(lambda j: len(json.loads(j)) if isinstance(j, str) else None).astype("Int64"),
+        "Usage %": runs["max_usage_pct"].round(0).astype("Int64"),
+        "Next poll in (min)": runs["next_interval_minutes"].astype("Int64")})
     st.dataframe(dash(view), hide_index=True, use_container_width=True)
 
 st.subheader("Accounts we can't see")

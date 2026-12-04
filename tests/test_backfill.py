@@ -79,3 +79,46 @@ def test_poll_records_page1_cursor_for_unstarted_backfill(conn, settings):
     assert state(conn, "alphaapts")["cursor"] == "QVFIUkFMUEhBMg"
     res = backfill_pass(conn, FixtureSource(G / "poll_1"), now=T1, page_size=3, mode="fixtures")
     assert res.calls == 1  # starts at page 2 directly
+
+
+def test_history_reaches_12_months_and_reopens_handles_stopped_at_90_days(conn):
+    from importlib.resources import files
+
+    from reeltracker.backfill import HISTORY_DAYS, pending
+
+    assert HISTORY_DAYS == 365
+    pid = conn.execute("SELECT id FROM properties LIMIT 1").fetchone()[0]
+    pid2 = conn.execute("SELECT id FROM properties WHERE id<>? LIMIT 1", (pid,)).fetchone()[0]
+    conn.execute("DELETE FROM backfill_state")
+    conn.execute("INSERT INTO backfill_state(property_id, phase, cursor, oldest_seen_at) VALUES "
+                 "(?, 'done', 'abc', strftime('%Y-%m-%dT%H:%M:%SZ','now','-95 days'))", (pid,))
+    conn.execute("INSERT INTO backfill_state(property_id, phase, cursor, oldest_seen_at) VALUES "
+                 "(?, 'done', NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now','-95 days'))", (pid2,))
+    conn.executescript((files("reeltracker") / "migrations" / "005_history_12_months.sql").read_text())
+    phases = dict(conn.execute("SELECT property_id, phase FROM backfill_state").fetchall())
+    assert phases == {pid: "history", pid2: "done"}  # no cursor = the account's whole history was already read
+    conn.execute("UPDATE properties SET status='ok', active=1")
+    assert pending(conn)
+
+
+def test_media_runs_per_page_and_rereading_a_page_finishes_stranded_posts(conn, settings):
+    """Images and metrics are done page by page, so a stop part-way leaves nothing half done; a post whose
+    image step never ran (media_status still 'pending') gets it when its page is read again."""
+    first_poll(conn, settings)
+    conn.execute("UPDATE posts SET media_status='none'")  # the fixture poll ran no image step
+    init_states(conn, page_size=3, now=T1)
+    batches = []
+    media = lambda c, items: batches.append([i["id"] for _, i in items])  # noqa: E731
+    backfill_pass(conn, FixtureSource(G / "poll_1"), max_calls=1, now=T1, page_size=3, mode="fixtures", media_fn=media)
+    assert batches == []  # page 1 again: nothing new on it
+    backfill_pass(conn, FixtureSource(G / "poll_1"), max_calls=1, now=T1, page_size=3, mode="fixtures", media_fn=media)
+    assert len(batches) == 1 and "900000000000000005" in batches[0]  # page 2's new posts, right after that page
+    late = conn.execute("SELECT id FROM posts WHERE ig_media_id='900000000000000005'").fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM post_metrics WHERE post_id=?", (late,)).fetchone()[0] == 1
+
+    conn.execute("UPDATE posts SET media_status='pending' WHERE id=?", (late,))
+    conn.execute("UPDATE backfill_state SET phase='history', cursor=NULL")
+    conn.commit()
+    batches.clear()
+    backfill_pass(conn, FixtureSource(G / "poll_1"), now=T1, page_size=3, mode="fixtures", media_fn=media)
+    assert any("900000000000000005" in b for b in batches)
