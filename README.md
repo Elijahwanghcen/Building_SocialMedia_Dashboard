@@ -333,3 +333,9 @@ Choices made during the build, recorded so you can revisit them.
   never re-processed: no count refresh after the 8-day snapshot window, no second image download,
   no second AI call, and the ~1,560 feed posts saved before this change are not classified. The
   dashboard's **Show** switch defaults to Reels so the views-based numbers stay the headline.
+
+## Shared data snapshot
+
+`dataset/` holds a committed snapshot of the collected data (database + CSVs, no images), written by
+`REELTRACKER_HOME=. python scripts/export_dataset.py`; see `dataset/README.md`. The live data stays in
+`data/` (not committed). The repo is public, so the snapshot is visible to anyone with the link.
